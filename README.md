@@ -140,8 +140,10 @@ CPT read access uses the existing `fournos_jobs` and
 stable `cpt_group_id` from each record's CPT dimensions. The startup migration
 backfills that key for existing deployments.
 
-New submissions use the Fournos operator's configured TTL unless
-`FOURNOS_DEFAULT_JOB_TTL` is explicitly set. Priority defaults to `manual`,
+Single-job submissions and each job in a CPT batch default to a TTL of
+12 hours after completion. Set `FOURNOS_DEFAULT_JOB_TTL` to change the TTL
+or leave it empty to use the Fournos operator's retention policy.
+Priority defaults to `manual`,
 including CPT submissions; the requester can select another configured
 priority in the form.
 
@@ -205,7 +207,7 @@ default.
 | `FORGE_GITHUB_REF` | `main` | Forge ref used for repository content discovery |
 | `GITHUB_SYNC_INTERVAL_SECONDS` | `3600` | Background Forge metadata refresh interval |
 | `FOURNOS_DEFAULT_PIPELINES` | Built-in list | Fallback comma-separated pipeline names |
-| `FOURNOS_DEFAULT_JOB_TTL` | Unset | Optional TTL override; when unset, Fournos applies its configured default |
+| `FOURNOS_DEFAULT_JOB_TTL` | `12h` | TTL after completion for single jobs and CPT jobs. An empty value delegates retention to Fournos. |
 | `WORK_ITEM_ALLOWED_HOSTS` | Empty | Comma-separated Jira hosts allowed for read-only run associations |
 | `WORK_ITEM_JIRA_BASE_URL` | Optional | HTTPS Jira base URL used to expand keys such as `PROJECT-123`; no credentials are stored or used |
 | `BILLING_CSV_STORAGE_PATH` | `./billing_csvs` | Billing report storage directory |
