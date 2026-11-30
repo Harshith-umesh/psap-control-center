@@ -114,6 +114,7 @@ def build_new_cpt_attempt(
         return None, {}
 
     metadata = dict(source_metadata)
+    metadata.pop(LOCAL_VERSION_OVERRIDE_KEY, None)
     metadata["started_at"] = _utc(now or datetime.now(timezone.utc)).isoformat()
     metadata["owner"] = owner
     metadata["cluster"] = _text(spec.get("cluster")) or metadata.get("cluster", "")
