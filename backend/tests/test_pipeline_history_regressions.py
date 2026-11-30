@@ -655,7 +655,11 @@ def test_matrix_recurring_submission_preserves_pr_provenance(monkeypatch):
         clusters=["mi355x"],
         workloads=["profile1", "profile2", "profile4", "profile5"],
         models=schema_models,
-        overrides={},
+        overrides={
+            "rhaiis.engines.vllm.args.enable-prefix-caching": True,
+            "tests.rhaiis.warmup": False,
+            "workloads.custom.max_seconds": 45,
+        },
         gpu_type=None,
     )
     async def get_schema(_project):
@@ -726,6 +730,11 @@ def test_matrix_recurring_submission_preserves_pr_provenance(monkeypatch):
         ["model-b", "profile1"],
         ["profile4", "profile5"],
     ]
+    for body in created:
+        overrides = body["spec"]["executionEngine"]["forge"]["configOverrides"]
+        assert overrides["rhaiis.engines.vllm.args.enable-prefix-caching"] is True
+        assert overrides["tests.rhaiis.warmup"] is False
+        assert overrides["workloads.custom.max_seconds"] == 45
     # Model A and B get only their supported profile intersection; legacy
     # clients still receive the globally selected list.
     assert created[0]["spec"]["executionEngine"]["forge"]["configOverrides"][
@@ -877,7 +886,11 @@ def test_rhaiis_submission_preserves_workload_list(monkeypatch, route, submitted
             "forge": {
                 "project": "rhaiis",
                 "args": ["ci-test", "zeus"],
-                "configOverrides": {workload_key: submitted_workloads},
+                "configOverrides": {
+                    workload_key: submitted_workloads,
+                    "rhaiis.engines.vllm.args.enable-prefix-caching": "true",
+                    "tests.rhaiis.warmup": "false",
+                },
             }
         },
     }
@@ -904,7 +917,8 @@ def test_rhaiis_submission_preserves_workload_list(monkeypatch, route, submitted
     if route == "submit":
         request = SubmitJobRequest(
             project="rhaiis", cluster="zeus", args=["ci-test", "zeus"],
-            use_latest_main=True, config_overrides={workload_key: submitted_workloads},
+            use_latest_main=True,
+            config_overrides=spec["executionEngine"]["forge"]["configOverrides"],
         )
         asyncio.run(fournos_api.submit_job(request, user=user))
     elif route == "edit":
@@ -913,8 +927,11 @@ def test_rhaiis_submission_preserves_workload_list(monkeypatch, route, submitted
         asyncio.run(fournos_api.rerun_job("source", user=user))
 
     assert len(created) == len(persisted) == 1
-    assert created[0]["spec"]["executionEngine"]["forge"]["configOverrides"][workload_key] == ["ci-quick"]
-    assert persisted[0]["config_overrides"][workload_key] == ["ci-quick"]
+    submitted = created[0]["spec"]["executionEngine"]["forge"]["configOverrides"]
+    assert submitted[workload_key] == ["ci-quick"]
+    assert submitted["rhaiis.engines.vllm.args.enable-prefix-caching"] is True
+    assert submitted["tests.rhaiis.warmup"] is False
+    assert persisted[0]["config_overrides"] == submitted
     assert spec["executionEngine"]["forge"]["configOverrides"][workload_key] == submitted_workloads
 
 
@@ -930,6 +947,37 @@ def test_rhaiis_workload_overrides_validate_and_preserve_precedence():
     with pytest.raises(HTTPException, match="must be a list of workload names"):
         fournos_api._normalize_rhaiis_overrides("rhaiis", {key: [["ci-quick"]]})
     assert fournos_api._normalize_rhaiis_overrides("llm_d", {key: "unchanged"}) == {key: "unchanged"}
+
+
+def test_rhaiis_override_compatibility_converts_only_known_typed_keys():
+    values = fournos_api._normalize_rhaiis_overrides("rhaiis", {
+        "rhaiis.profiler.enabled": "false",
+        "rhaiis.agent_analysis.enabled": "false",
+        "tests.rhaiis.slack_notify_always": True,
+        "caliper.postprocess.csv_dashboard.enabled": "false",
+        "rhaiis.engines.vllm.args.tensor-parallel-size": "4",
+        "workloads.custom.rates": "[1, 4, 8.5]",
+        "workloads.custom.samples": "100",
+        "rhaiis.env_vars.MY_FLAG": "false",
+        "tests.rhaiis.version": "123",
+        "rhaiis.engines.vllm.images.nvidia": "example/vllm:v0.24.0",
+    })
+    assert values == {
+        "rhaiis.profiler.enabled": False,
+        "rhaiis.agent_analysis.enabled": False,
+        "tests.rhaiis.slack_notify_always": True,
+        "caliper.postprocess.csv_dashboard.enabled": False,
+        "rhaiis.engines.vllm.args.tensor-parallel-size": 4,
+        "workloads.custom.rates": [1, 4, 8.5],
+        "workloads.custom.samples": 100,
+        "rhaiis.env_vars.MY_FLAG": "false",
+        "tests.rhaiis.version": "123",
+        "rhaiis.engines.vllm.images.nvidia": "example/vllm:v0.24.0",
+    }
+    with pytest.raises(HTTPException, match="must be true or false"):
+        fournos_api._normalize_rhaiis_overrides(
+            "rhaiis", {"rhaiis.engines.vllm.args.enable-prefix-caching": "maybe"}
+        )
 
 
 def test_rhaiis_schema_adds_legacy_controls(monkeypatch):
