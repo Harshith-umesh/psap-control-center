@@ -2,10 +2,11 @@ import asyncio
 import json
 from datetime import datetime, timezone
 
-from sqlalchemy import select, text
+from sqlalchemy import select, text, update
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.models.fournos_job import FournosCptRunJobArchive, FournosJob
+from app.services.cpt_run_views import LOCAL_VERSION_OVERRIDE_KEY, cpt_group_id
 from app.services.fournos_history_backfill import (
     backfill_archived_cpt_jobs,
     backfill_archived_jobs,
@@ -131,11 +132,16 @@ def test_backfill_imports_rows_idempotently(tmp_path):
             for model in (FournosJob, FournosCptRunJobArchive):
                 await connection.run_sync(model.__table__.create)
 
+        async with source_engine.begin() as connection:
+            await connection.execute(text(
+                "INSERT INTO jobs (name, project) VALUES ('non-cpt-job', 'rhaiis')"
+            ))
+
         first = await backfill_archived_jobs(
-            source_url, target_sessions=sessions, batch_size=1
+            source_url, target_sessions=sessions, batch_size=1, cpt_only=True
         )
         second = await backfill_archived_jobs(
-            source_url, target_sessions=sessions, batch_size=1
+            source_url, target_sessions=sessions, batch_size=1, cpt_only=True
         )
         first_cpt = await backfill_archived_cpt_jobs(
             source_url, target_sessions=sessions
@@ -164,6 +170,51 @@ def test_backfill_imports_rows_idempotently(tmp_path):
                     )
                 )
             ).scalar_one_or_none()
+
+        async with source_engine.begin() as connection:
+            await connection.execute(text(
+                "UPDATE cpt_runs SET version_label = 'Fournos correction' WHERE id = 'run-1'"
+            ))
+        await backfill_archived_cpt_jobs(
+            source_url, target_sessions=sessions, sync_versions=True
+        )
+        async with sessions() as session, session.begin():
+            corrected_job = (await session.execute(
+                select(FournosJob.cpt_run_metadata, FournosJob.cpt_group_id)
+                .where(FournosJob.name == "rhaiis-hera-example")
+            )).one()
+            corrected_archive = await session.get(FournosCptRunJobArchive, "child-not-created")
+            assert corrected_job.cpt_run_metadata["version_label"] == "Fournos correction"
+            assert corrected_job.cpt_group_id == cpt_group_id(corrected_job.cpt_run_metadata)
+            assert corrected_archive.cpt_group_id == corrected_job.cpt_group_id
+            local_metadata = {
+                **corrected_job.cpt_run_metadata,
+                "version_label": "Control Center correction",
+                LOCAL_VERSION_OVERRIDE_KEY: True,
+            }
+            await session.execute(
+                update(FournosJob)
+                .where(FournosJob.name == "rhaiis-hera-example")
+                .values(cpt_run_metadata=local_metadata, cpt_group_id=cpt_group_id(local_metadata))
+            )
+            corrected_archive.cpt_run_metadata = {
+                **corrected_archive.cpt_run_metadata,
+                "version_label": "Control Center correction",
+                LOCAL_VERSION_OVERRIDE_KEY: True,
+            }
+            corrected_archive.cpt_group_id = cpt_group_id(corrected_archive.cpt_run_metadata)
+
+        await backfill_archived_cpt_jobs(
+            source_url, target_sessions=sessions, sync_versions=True
+        )
+        async with sessions() as session:
+            local_version = await session.scalar(
+                select(FournosJob.cpt_run_metadata)
+                .where(FournosJob.name == "rhaiis-hera-example")
+            )
+            local_archive = await session.get(FournosCptRunJobArchive, "child-not-created")
+            assert local_version["version_label"] == "Control Center correction"
+            assert local_archive.cpt_run_metadata["version_label"] == "Control Center correction"
 
         await source_engine.dispose()
         await target_engine.dispose()

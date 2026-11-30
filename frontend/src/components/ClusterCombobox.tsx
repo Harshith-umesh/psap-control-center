@@ -13,6 +13,7 @@ export default function ClusterCombobox({
   value,
   onChange,
   required = false,
+  inputId,
   inputClassName = 'input mt-1',
   allowedClusterNames,
   allowedGpuTypes,
@@ -24,6 +25,7 @@ export default function ClusterCombobox({
   value: string
   onChange: (value: string) => void
   required?: boolean
+  inputId?: string
   /** Match whatever input styling the surrounding form uses. */
   inputClassName?: string
   /** Optional cluster-name allowlist used by constrained CPT pipelines. */
@@ -57,13 +59,14 @@ export default function ClusterCombobox({
     })
   }, [clusters, allowedClusterNames, allowedGpuTypes])
   const [open, setOpen] = useState(false)
+  const [query, setQuery] = useState('')
   const containerRef = useRef<HTMLDivElement>(null)
 
   const filtered = useMemo(() => {
-    const q = value.trim().toLowerCase()
+    const q = query.trim().toLowerCase()
     if (!q) return compatibleClusters
     return compatibleClusters.filter((c) => c.name.toLowerCase().includes(q))
-  }, [compatibleClusters, value])
+  }, [compatibleClusters, query])
   const isConstrained = !!allowedClusterNames?.length || !!allowedGpuTypes?.length || clusterOptions !== undefined
 
   useEffect(() => {
@@ -79,13 +82,19 @@ export default function ClusterCombobox({
   return (
     <div className="relative" ref={containerRef}>
       <input
+        id={inputId}
         type="text"
         value={value}
         onChange={(e) => {
           onChange(e.target.value)
+          setQuery(e.target.value)
           setOpen(true)
         }}
-        onFocus={() => setOpen(true)}
+        onFocus={(event) => {
+          event.currentTarget.select()
+          setQuery('')
+          setOpen(true)
+        }}
         className={inputClassName}
         placeholder="Search or type a cluster name..."
         autoComplete="off"

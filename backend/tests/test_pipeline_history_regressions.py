@@ -730,13 +730,13 @@ def test_matrix_recurring_submission_preserves_pr_provenance(monkeypatch):
     # clients still receive the globally selected list.
     assert created[0]["spec"]["executionEngine"]["forge"]["configOverrides"][
         "tests.rhaiis.workload_keys"
-    ] == '["profile1", "profile4"]'
+    ] == ["profile1", "profile4"]
     assert created[1]["spec"]["executionEngine"]["forge"]["configOverrides"][
         "tests.rhaiis.workload_keys"
-    ] == '["profile1"]'
+    ] == ["profile1"]
     assert created[2]["spec"]["executionEngine"]["forge"]["configOverrides"][
         "tests.rhaiis.workload_keys"
-    ] == '["profile1", "profile4", "profile5"]'
+    ] == ["profile1", "profile4", "profile5"]
     assert [
         item["cpt_run_metadata"]["workloads"] for item in persisted
     ] == [
@@ -853,8 +853,83 @@ def test_rhaiis_overrides_normalize_to_forge_keys():
         },
     ) == {
         "tests.rhaiis.slack_user": "U0123456789",
-        "tests.rhaiis.workload_keys": '["profile1", "custom"]',
+        "tests.rhaiis.workload_keys": ["profile1", "custom"],
     }
+
+
+@pytest.mark.parametrize(
+    ("route", "submitted_workloads"),
+    [
+        ("submit", ["ci-quick"]),
+        ("submit", '["ci-quick"]'),
+        ("edit", '["ci-quick"]'),
+        ("rerun", '["ci-quick"]'),
+    ],
+)
+def test_rhaiis_submission_preserves_workload_list(monkeypatch, route, submitted_workloads):
+    from app.schemas.fournos import EditJobSubmitRequest
+
+    workload_key = "tests.rhaiis.workload_keys"
+    spec = {
+        "cluster": "zeus",
+        "pipeline": "forge-full",
+        "executionEngine": {
+            "forge": {
+                "project": "rhaiis",
+                "args": ["ci-test", "zeus"],
+                "configOverrides": {workload_key: submitted_workloads},
+            }
+        },
+    }
+    created = []
+    persisted = []
+    monkeypatch.setattr(fournos_api, "AsyncSessionLocal", lambda: _FakeSession())
+
+    async def upsert_job(_session, **kwargs):
+        persisted.append(kwargs)
+
+    async def get_job_by_name(_session, _name):
+        return None
+
+    def create_fournos_job(body):
+        created.append(body)
+        return body
+
+    monkeypatch.setattr(fournos_api.db_svc, "get_job_by_name", get_job_by_name)
+    monkeypatch.setattr(fournos_api.db_svc, "upsert_job", upsert_job)
+    monkeypatch.setattr(fournos_api.k8s, "get_fournos_job", lambda _name: {"spec": spec})
+    monkeypatch.setattr(fournos_api.k8s, "create_fournos_job", create_fournos_job)
+    user = {"subject": "local:tester", "name": "tester", "role": "admin"}
+
+    if route == "submit":
+        request = SubmitJobRequest(
+            project="rhaiis", cluster="zeus", args=["ci-test", "zeus"],
+            use_latest_main=True, config_overrides={workload_key: submitted_workloads},
+        )
+        asyncio.run(fournos_api.submit_job(request, user=user))
+    elif route == "edit":
+        asyncio.run(fournos_api.edit_and_submit_job("source", EditJobSubmitRequest(spec=spec), user=user))
+    else:
+        asyncio.run(fournos_api.rerun_job("source", user=user))
+
+    assert len(created) == len(persisted) == 1
+    assert created[0]["spec"]["executionEngine"]["forge"]["configOverrides"][workload_key] == ["ci-quick"]
+    assert persisted[0]["config_overrides"][workload_key] == ["ci-quick"]
+    assert spec["executionEngine"]["forge"]["configOverrides"][workload_key] == submitted_workloads
+
+
+def test_rhaiis_workload_overrides_validate_and_preserve_precedence():
+    key = "tests.rhaiis.workload_keys"
+    old_key = "tests.rhaiis.workload_key"
+    assert fournos_api._normalize_rhaiis_overrides("rhaiis", {old_key: "ci-quick"}) == {key: ["ci-quick"]}
+    assert fournos_api._normalize_rhaiis_overrides(
+        "rhaiis", {old_key: "ci-quick", key: ["profile4", "profile6"]}
+    ) == {key: ["profile4", "profile6"]}
+    with pytest.raises(HTTPException, match="must be a list of workload names"):
+        fournos_api._normalize_rhaiis_overrides("rhaiis", {key: '["ci-quick"'})
+    with pytest.raises(HTTPException, match="must be a list of workload names"):
+        fournos_api._normalize_rhaiis_overrides("rhaiis", {key: [["ci-quick"]]})
+    assert fournos_api._normalize_rhaiis_overrides("llm_d", {key: "unchanged"}) == {key: "unchanged"}
 
 
 def test_rhaiis_schema_adds_legacy_controls(monkeypatch):

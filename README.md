@@ -119,6 +119,14 @@ startup, the Control Center also backfills the indexed CPT group key for
 existing rows; CPT list pages then load one page of groups and the detail view
 loads only the selected group.
 
+To keep CPT history synchronized while the Fournos UI is still used for
+submissions, provide `FOURNOS_ARCHIVE_DATABASE_URL` through a deployment secret
+and set `FOURNOS_CPT_ARCHIVE_SYNC_INTERVAL_SECONDS` (for example, `300`). The
+backend imports CPT history on startup and repeats at the configured interval.
+A value of `0` disables the sync. The minimum interval is 60 seconds. It imports CPT submissions
+and linked job history. Fournos version corrections are pulled unless the
+version was explicitly edited in Control Center after sync support was deployed.
+
 For ongoing capture, configure Control Center's `FOURNOS_NAMESPACE` to the
 same namespace used by the Fournos UI deployment. The watcher performs an
 initial sync, watches job changes, and periodically re-syncs the namespace.

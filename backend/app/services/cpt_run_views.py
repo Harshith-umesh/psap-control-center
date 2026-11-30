@@ -41,6 +41,9 @@ def _fields(metadata: dict[str, Any]) -> tuple[str, ...]:
     )
 
 
+LOCAL_VERSION_OVERRIDE_KEY = "version_label_edited_in_control_center"
+
+
 def _group_id(fields: tuple[str, ...]) -> str:
     encoded = json.dumps(fields, ensure_ascii=True, separators=(",", ":"))
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()[:24]
