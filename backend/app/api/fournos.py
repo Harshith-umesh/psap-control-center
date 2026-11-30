@@ -666,8 +666,6 @@ def _get_live_jobs_sync(*, raise_on_error: bool = False) -> list:
 
 
 def _visible_live_jobs(jobs: list) -> list:
-    from dateutil.parser import parse
-
     parent_subjects = {
         job.get("metadata", {}).get("name", ""): _live_job_requester_subject(job)
         for job in jobs
@@ -688,18 +686,16 @@ def _visible_live_jobs(jobs: list) -> list:
         # no spec.schedule of their own) are real jobs and stay visible here.
         if j.get("spec", {}).get("schedule"):
             continue
-        phase = j.get("status", {}).get("phase", "")
-        if phase in ("Succeeded", "Failed", "Stopped"):
-            conditions = j.get("status", {}).get("conditions", [])
-            last_ts = None
-            for c in conditions:
-                ts_str = c.get("lastTransitionTime")
-                if ts_str:
-                    try:
-                        last_ts = parse(ts_str)
-                    except Exception:
-                        pass
-            if last_ts and (now - last_ts).total_seconds() > _COMPLETED_GRACE_SECONDS:
+        status = j.get("status") or {}
+        if status.get("phase") in db_svc.TERMINAL_STATUSES:
+            completed_at = _parse_iso_utc(status.get("completionTime"))
+            if completed_at is None:
+                condition_times = (
+                    _parse_iso_utc(condition.get("lastTransitionTime"))
+                    for condition in status.get("conditions") or []
+                )
+                completed_at = max((ts for ts in condition_times if ts is not None), default=None)
+            if completed_at is None or (now - completed_at).total_seconds() > _COMPLETED_GRACE_SECONDS:
                 continue
         visible.append(_inherit_live_requester(j, parent_subjects))
     visible.sort(
@@ -721,7 +717,7 @@ async def _get_live_jobs(*, raise_on_error: bool = False) -> list:
 def _parse_iso_utc(value: Optional[str]) -> Optional[datetime]:
     """Parse a UTC ISO-8601 timestamp (as sent by the frontend's
     timezone.ts, always ending in "Z") into an aware datetime, or None."""
-    if not value:
+    if not isinstance(value, str) or not value:
         return None
     try:
         dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
