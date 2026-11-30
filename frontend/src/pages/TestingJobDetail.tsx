@@ -25,13 +25,13 @@ import {
   useRerunJob,
   useUpdateJobWorkItems,
   useUpdateJobRunGroups,
-  useEditSubmitJob,
   useInferenceLogsAvailability,
   useInferenceServerLogs,
 } from '../hooks/useFournos'
 import type { PipelineStage, FournosPod } from '../types'
 import { workItemFromInput } from '../utils/workItems'
 import { buildFournosJobYaml } from '../utils/fournosJobPreview'
+import EditFournosJobForm from '../components/EditFournosJobForm'
 import JobResultLinks from '../components/JobResultLinks'
 import RunGroupSelector from '../components/RunGroupSelector'
 
@@ -343,24 +343,15 @@ export default function TestingJobDetail() {
   const [searchParams, setSearchParams] = useSearchParams()
   const cancelJob = useCancelJob()
   const rerunJob = useRerunJob()
-  const editSubmitJob = useEditSubmitJob(name || '')
   const updateRunGroups = useUpdateJobRunGroups(name)
   const updateWorkItems = useUpdateJobWorkItems(name)
   const [workItemDraft, setWorkItemDraft] = useState('')
   const [selectedPod, setSelectedPod] = useState('')
   const [autoSelected, setAutoSelected] = useState(false)
   const [editSubmitOpen, setEditSubmitOpen] = useState(false)
-  const [editSpecText, setEditSpecText] = useState('')
-  const [editSpecError, setEditSpecError] = useState('')
 
   useEffect(() => {
     if (searchParams.get('edit') !== '1' || !data) return
-    const editableSpec = { ...data.job.spec }
-    delete editableSpec.schedule
-    delete editableSpec.scheduledStartTime
-    delete editableSpec.shutdown
-    setEditSpecText(JSON.stringify(editableSpec, null, 2))
-    setEditSpecError('')
     setEditSubmitOpen(true)
     setSearchParams((current) => {
       const next = new URLSearchParams(current)
@@ -488,15 +479,7 @@ export default function TestingJobDetail() {
             </button>
             <button
               type="button"
-              onClick={() => {
-                const editableSpec = { ...spec }
-                delete editableSpec.schedule
-                delete editableSpec.scheduledStartTime
-                delete editableSpec.shutdown
-                setEditSpecText(JSON.stringify(editableSpec, null, 2))
-                setEditSpecError('')
-                setEditSubmitOpen((open) => !open)
-              }}
+              onClick={() => setEditSubmitOpen((open) => !open)}
               className="inline-flex items-center gap-1.5 rounded-md border border-gray-300 bg-white px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50"
             >
               <PencilSquareIcon className="h-4 w-4" /> Edit &amp; Submit
@@ -522,54 +505,16 @@ export default function TestingJobDetail() {
       )}
 
       {editSubmitOpen && isAdmin() && (
-        <form
-          className="rounded-xl border border-indigo-200 bg-white p-4 shadow-sm sm:p-5"
-          onSubmit={async (event) => {
-            event.preventDefault()
-            setEditSpecError('')
-            let editedSpec: unknown
-            try {
-              editedSpec = JSON.parse(editSpecText)
-            } catch {
-              setEditSpecError('Enter a valid JSON object before submitting.')
-              return
-            }
-            if (!editedSpec || typeof editedSpec !== 'object' || Array.isArray(editedSpec)) {
-              setEditSpecError('The FournosJob spec must be a JSON object.')
-              return
-            }
-            try {
-              const result = await editSubmitJob.mutateAsync(editedSpec as Record<string, unknown>)
-              setEditSubmitOpen(false)
-              if (result.redirect) navigate(result.redirect)
-            } catch (submitError) {
-              setEditSpecError(submitError instanceof Error ? submitError.message : 'Could not submit the edited job.')
-            }
+        <EditFournosJobForm
+          key={name}
+          name={name!}
+          sourceSpec={spec}
+          onClose={() => setEditSubmitOpen(false)}
+          onSubmitted={(path) => {
+            setEditSubmitOpen(false)
+            navigate(path)
           }}
-        >
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div>
-              <h2 className="text-sm font-semibold text-gray-900">Edit and submit as a new job</h2>
-              <p className="mt-1 max-w-3xl text-xs leading-5 text-gray-500">
-                Edit the JSON FournosJob spec below, then submit it as a separate run. The current job is unchanged; owner is set to your signed-in identity. TTL follows the backend configuration, and the Fournos operator applies its default when no override is set. Scheduling fields are omitted so this creates a one-off run.
-              </p>
-            </div>
-            <button type="button" onClick={() => setEditSubmitOpen(false)} className="text-sm text-gray-500 hover:text-gray-700">Close</button>
-          </div>
-          <textarea
-            value={editSpecText}
-            onChange={(event) => setEditSpecText(event.target.value)}
-            spellCheck={false}
-            aria-label="Edited FournosJob spec JSON"
-            className="mt-3 min-h-96 w-full rounded-md border-gray-300 font-mono text-xs shadow-sm focus:border-indigo-500 focus:ring-indigo-500"
-          />
-          {editSpecError && <p role="alert" className="mt-2 text-sm text-red-600">{editSpecError}</p>}
-          <div className="mt-3 flex justify-end">
-            <button type="submit" disabled={editSubmitJob.isPending} className="rounded-md bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-50">
-              {editSubmitJob.isPending ? 'Submitting…' : 'Submit edited job'}
-            </button>
-          </div>
-        </form>
+        />
       )}
 
       {inferenceAvailability.data?.available && (

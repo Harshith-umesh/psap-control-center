@@ -37,6 +37,22 @@ def augment_schema(schema: ProjectUiSchema) -> None:
     except Exception as exc:
         logger.warning("Failed to resolve RHAIIS engine defaults: %s", exc)
 
+    # Single-job cluster presets are the same source used by the Fournos UI.
+    # The frontend intersects these IDs with the current Hearth inventory.
+    try:
+        cluster_presets = fetch_yaml(
+            "projects/rhaiis/orchestration/presets.d/clusters.yaml"
+        )
+        names = [
+            name for name, preset in cluster_presets.items()
+            if isinstance(name, str) and isinstance(preset, dict)
+            and isinstance(preset.get("rhaiis.cluster_tag"), str)
+        ]
+        if names:
+            schema.defaults["rhaiis_cluster_names"] = sorted(names)
+    except Exception as exc:
+        logger.warning("Failed to resolve RHAIIS cluster presets: %s", exc)
+
     for mode in schema.modes:
         all_fields = [field for section in mode.sections for field in section.fields]
 

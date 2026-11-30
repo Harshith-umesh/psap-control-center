@@ -76,6 +76,29 @@ describe('RHAIIS submission adapter', () => {
     expect(overrides).not.toHaveProperty('workloads.custom.concurrencies')
   })
 
+  it('writes selected and CPT workloads as arrays', () => {
+    const overrides: Record<string, unknown> = {}
+    adapter.augmentSubmission({
+      values: { workload: ['ci-quick', '__custom_workload__'] },
+      derived: { gpuType: 'h200', selectedModelTp: 1, tpSize: 1, gpuCount: 1 },
+      overrides,
+    })
+    expect(overrides['tests.rhaiis.workload_keys']).toEqual(['ci-quick', 'custom'])
+    expect(adapter.applyMatrixWorkloads?.(overrides, ['profile1', 'profile4'])).toEqual({
+      'tests.rhaiis.workload_keys': ['profile1', 'profile4'],
+    })
+  })
+
+  it('normalizes legacy workload overrides from advanced settings', () => {
+    const overrides: Record<string, unknown> = {}
+    adapter.augmentSubmission({
+      values: { advanced_overrides: 'tests.rhaiis.workload_key: ["ci-quick"]' },
+      derived: { gpuType: 'h200', selectedModelTp: 1, tpSize: 1, gpuCount: 1 },
+      overrides,
+    })
+    expect(overrides).toEqual({ 'tests.rhaiis.workload_keys': ['ci-quick'] })
+  })
+
   it('requires a canonical GPU type before submission', () => {
     expect(
       adapter.validate(

@@ -385,9 +385,9 @@ export default function DynamicSubmitForm({
   // Shared-field args/overrides: every mode's own declared fields (arg
   // fields -> args, override fields -> config_overrides) plus any selected
   // quick preset — identical logic whether the mode is `form` or `matrix`.
-  const collectSharedArgsAndOverrides = (): { args: string[]; overrides: Record<string, string> } => {
+  const collectSharedArgsAndOverrides = (): { args: string[]; overrides: Record<string, unknown> } => {
     const args: string[] = []
-    const overrides: Record<string, string> = {}
+    const overrides: Record<string, unknown> = {}
     if (!activeMode) return { args, overrides }
 
     if (quickPresetKey) {
@@ -435,7 +435,7 @@ export default function DynamicSubmitForm({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!activeMode) return
+    if (!activeMode || !canSubmit) return
 
     if (isMatrix) {
       if (

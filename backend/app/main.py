@@ -222,6 +222,14 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.warning(f"Fournos watcher failed to start: {e}")
 
+    tasks = [status_task, refresh_task, github_sync_task]
+    if settings.FOURNOS_CPT_ARCHIVE_SYNC_INTERVAL_SECONDS > 0:
+        if settings.FOURNOS_ARCHIVE_DATABASE_URL:
+            from app.services.fournos_history_backfill import periodic_cpt_archive_sync
+            tasks.append(asyncio.create_task(periodic_cpt_archive_sync()))
+        else:
+            logger.warning("Fournos CPT archive sync requires FOURNOS_ARCHIVE_DATABASE_URL")
+
     # Bootstrap cost snapshots from stored data (non-blocking)
     async def _init_snapshots():
         try:
@@ -236,10 +244,9 @@ async def lifespan(app: FastAPI):
     yield
 
     # Cleanup
-    status_task.cancel()
-    refresh_task.cancel()
-    github_sync_task.cancel()
-    for t in (status_task, refresh_task, github_sync_task):
+    for task in tasks:
+        task.cancel()
+    for t in tasks:
         try:
             await t
         except asyncio.CancelledError:

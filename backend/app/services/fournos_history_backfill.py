@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from datetime import datetime, timezone
 from typing import Any
 from uuid import uuid4
@@ -26,9 +27,11 @@ from sqlalchemy.ext.asyncio import (
 from app.core.config import settings
 from app.core.database import AsyncSessionLocal
 from app.models.fournos_job import FournosCptRunJobArchive, FournosJob
-from app.services.cpt_run_views import cpt_group_id
+from app.services.cpt_run_views import LOCAL_VERSION_OVERRIDE_KEY, cpt_group_id
 from app.services.fournos_k8s_client import is_lock_only
 
+
+logger = logging.getLogger(__name__)
 
 SOURCE_COLUMNS = (
     "name",
@@ -180,10 +183,20 @@ def _cpt_run_metadata(run: Any, child: Any) -> dict[str, Any]:
     return metadata
 
 
+def _merge_cpt_metadata(
+    source: dict[str, Any], stored: dict[str, Any], *, sync_versions: bool
+) -> dict[str, Any]:
+    metadata = {**source, **stored}
+    if sync_versions and not stored.get(LOCAL_VERSION_OVERRIDE_KEY):
+        metadata["version_label"] = source["version_label"]
+    return metadata
+
+
 async def backfill_archived_cpt_jobs(
     source_database_url: str,
     *,
     target_sessions: async_sessionmaker[AsyncSession] = AsyncSessionLocal,
+    sync_versions: bool = False,
 ) -> tuple[int, int, int]:
     """Attach archived CPT metadata to local jobs and retain submissions without jobs.
 
@@ -232,12 +245,21 @@ async def backfill_archived_cpt_jobs(
                         select(FournosJob)
                         .options(noload("*"))
                         .where(FournosJob.name.in_(names))
+                        .order_by(FournosJob.name)
+                        .with_for_update()
                     ) if names else None
                     jobs_by_name = {
                         job.name: job for job in (
                             target_result.scalars().all() if target_result else []
                         )
                     }
+                    archive_result = await target.execute(
+                        select(FournosCptRunJobArchive)
+                        .where(FournosCptRunJobArchive.id.in_([str(row["id"]) for row in batch]))
+                        .order_by(FournosCptRunJobArchive.id)
+                        .with_for_update()
+                    )
+                    archives_by_id = {record.id: record for record in archive_result.scalars()}
                     for child in batch:
                         run = runs_by_id.get(child["run_id"])
                         if run is None:
@@ -245,25 +267,33 @@ async def backfill_archived_cpt_jobs(
                         run_id = str(run["id"])
                         metadata = _cpt_run_metadata(run, child)
                         job_name = child.get("job_name")
+                        record = archives_by_id.get(str(child["id"]))
                         target_job = jobs_by_name.get(job_name) if job_name else None
                         if target_job is not None:
                             if target_job.cpt_run_id not in (None, run_id):
                                 continue
                             existing_metadata = dict(target_job.cpt_run_metadata or {})
+                            archived_metadata = (record.cpt_run_metadata or {}) if record else {}
+                            if archived_metadata.get(LOCAL_VERSION_OVERRIDE_KEY) and not existing_metadata.get(
+                                LOCAL_VERSION_OVERRIDE_KEY
+                            ):
+                                existing_metadata[LOCAL_VERSION_OVERRIDE_KEY] = True
+                                existing_metadata["version_label"] = archived_metadata["version_label"]
                             target_job.cpt_run_id = run_id
-                            target_job.cpt_run_metadata = {
-                                **metadata,
-                                **existing_metadata,
-                            }
+                            target_job.cpt_run_metadata = _merge_cpt_metadata(
+                                metadata, existing_metadata, sync_versions=sync_versions
+                            )
                             target_job.cpt_group_id = cpt_group_id(
                                 target_job.cpt_run_metadata
                             )
+                            if record:
+                                # Keep the archive in the same group after its job appears.
+                                record.cpt_run_metadata = target_job.cpt_run_metadata
+                                record.cpt_group_id = target_job.cpt_group_id
+                                record.job_name = job_name
                             linked += 1
                             continue
 
-                        record = await target.get(
-                            FournosCptRunJobArchive, str(child["id"])
-                        )
                         if record is None:
                             record = FournosCptRunJobArchive(
                                 id=str(child["id"]),
@@ -287,8 +317,13 @@ async def backfill_archived_cpt_jobs(
                             target.add(record)
                             archived += 1
                         else:
-                            # Keep any user-corrected version metadata while
-                            # refreshing the latest dashboard submission status.
+                            record.cpt_run_metadata = _merge_cpt_metadata(
+                                metadata,
+                                record.cpt_run_metadata or {},
+                                sync_versions=sync_versions,
+                            )
+                            record.cpt_group_id = cpt_group_id(record.cpt_run_metadata)
+                            record.job_name = job_name
                             record.submission_status = child.get("submission_status") or "Submitting"
                             record.status = child.get("status") or "Pending"
                             record.message = child.get("message") or ""
@@ -304,6 +339,7 @@ async def backfill_archived_jobs(
     *,
     target_sessions: async_sessionmaker[AsyncSession] = AsyncSessionLocal,
     batch_size: int = _BATCH_SIZE,
+    cpt_only: bool = False,
 ) -> tuple[int, int]:
     """Copy dashboard job rows missing from Control Center; return (read, added).
 
@@ -314,6 +350,10 @@ async def backfill_archived_jobs(
     scanned = 0
     inserted = 0
     selected_columns = ", ".join(SOURCE_COLUMNS)
+    where = (
+        "WHERE EXISTS (SELECT 1 FROM cpt_run_jobs WHERE cpt_run_jobs.job_name = jobs.name) "
+        if cpt_only else ""
+    )
     try:
         async with source_engine.connect() as source:
             if source.dialect.name == "postgresql":
@@ -322,7 +362,7 @@ async def backfill_archived_jobs(
             while True:
                 result = await source.execute(
                     text(
-                        f"SELECT {selected_columns} FROM jobs "
+                        f"SELECT {selected_columns} FROM jobs {where}"
                         "ORDER BY created_at ASC NULLS FIRST, name ASC "
                         "LIMIT :batch_size OFFSET :offset"
                     ),
@@ -352,6 +392,38 @@ async def backfill_archived_jobs(
         await source_engine.dispose()
 
     return scanned, inserted
+
+
+async def sync_cpt_archive() -> None:
+    """Import just CPT history and update labels for Fournos-managed submissions."""
+    source_url = _source_database_url()
+    async with AsyncSessionLocal() as session, session.begin():
+        if session.bind.dialect.name == "postgresql":
+            # Only one backend replica should import into this database at a time.
+            lock = await session.scalar(
+                text("SELECT pg_try_advisory_xact_lock(1951697756)")
+            )
+            if not lock:
+                return
+        _, inserted = await backfill_archived_jobs(source_url, cpt_only=True)
+        scanned, linked, archived = await backfill_archived_cpt_jobs(
+            source_url, sync_versions=True
+        )
+    logger.info(
+        "Fournos CPT archive sync: %d entries read, %d linked, %d archives inserted, "
+        "%d job histories inserted", scanned, linked, archived, inserted
+    )
+
+
+async def periodic_cpt_archive_sync() -> None:
+    interval = max(60, settings.FOURNOS_CPT_ARCHIVE_SYNC_INTERVAL_SECONDS)
+    while True:
+        try:
+            await asyncio.wait_for(sync_cpt_archive(), timeout=120)
+        except Exception as exc:
+            # Connection errors can include the source database URL.
+            logger.warning("Fournos CPT archive sync failed (%s)", type(exc).__name__)
+        await asyncio.sleep(interval)
 
 
 async def _run() -> None:

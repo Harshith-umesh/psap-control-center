@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
+import { load } from 'js-yaml'
 import { afterEach, expect, it, vi } from 'vitest'
 import { fournosApi } from '../services/api'
 import { clearSession, getViewerCacheKey, setSession } from '../stores/authStore'
@@ -96,4 +97,66 @@ it('waits for fresh activity and opens the warning if an idle cluster becomes bu
   expect(screen.queryByRole('dialog')).toBeNull()
   await act(async () => { await client.invalidateQueries({ queryKey: key, exact: true }) })
   expect(await screen.findByRole('dialog')).toHaveTextContent('Schedule for demo')
+})
+
+
+it('uses Hearth IDs for single RHAIIS submissions instead of registered display names', async () => {
+  const client = submitClient()
+  client.setQueryData(['forge-projects'], [{ name: 'rhaiis' }])
+  client.setQueryData(['clusters', { activeOnly: false }], {
+    clusters: [{ id: 'c1', name: 'Hera - 8xH200 - RHAIIS' }], total: 1,
+  })
+  client.setQueryData(['hearthClusters'], {
+    available: true,
+    clusters: [
+      { name: 'hera', hardware: { gpus: [{ short_name: 'h200', model: 'H200', vendor: 'nvidia' }] } },
+      { name: 'psap-mgmt' },
+    ],
+  })
+  client.setQueryData(['project-ui-schema', 'rhaiis'], {
+    found: true,
+    ui_schema: { project: 'rhaiis', defaults: { rhaiis_cluster_names: ['hera'] }, modes: [{
+      id: 'single', label: 'Single Job', kind: 'form', quick_presets: [], pipelines: [],
+      sections: [{ id: 'workload', label: 'Workload', fields: [{
+        key: 'workload', label: 'Workload Profiles', type: 'multiselect', required: true,
+        maps_to: 'tests.rhaiis.workload_key',
+        options: [{ value: 'ci-quick', label: 'ci-quick', overrides: {} }],
+      }] }],
+    }] },
+  })
+  vi.spyOn(fournosApi, 'getClusterOverview').mockImplementation(async cluster => ({
+    cluster, locks: [], current_jobs: [], recurring_jobs: [],
+  }))
+  const submit = vi.spyOn(fournosApi, 'submitJob').mockResolvedValue({
+    status: 'ok', job_name: 'new-run', redirect: '/testing/jobs/new-run',
+  })
+  render(<QueryClientProvider client={client}>
+    <MemoryRouter initialEntries={['/testing?tab=submit&submit_type=forge&submit_step=2']}>
+      <Testing />
+    </MemoryRouter>
+  </QueryClientProvider>)
+  const project = screen.getByRole<HTMLOptionElement>('option', { name: 'rhaiis' }).parentElement!
+  fireEvent.change(project, { target: { value: 'rhaiis' } })
+  fireEvent.click(await screen.findByRole('checkbox', { name: 'Use latest main' }))
+  const cluster = screen.getByPlaceholderText('Search or type a cluster name...')
+  fireEvent.focus(cluster)
+  expect(screen.queryByRole('button', { name: /psap-mgmt/ })).not.toBeInTheDocument()
+  fireEvent.change(cluster, { target: { value: 'Hera - 8xH200 - RHAIIS' } })
+  const submitButton = await screen.findByRole('button', { name: 'Submit Job' })
+  expect(submitButton).toBeDisabled()
+  fireEvent.change(cluster, { target: { value: 'her' } })
+  fireEvent.click(screen.getByRole('button', { name: /hera/ }))
+  expect(cluster).toHaveValue('hera')
+  fireEvent.click(screen.getByRole('checkbox', { name: 'ci-quick' }))
+  await waitFor(() => expect(submitButton).toBeEnabled())
+  fireEvent.click(screen.getByRole('button', { name: 'FournosJob YAML Preview' }))
+  const preview = load(screen.getByText(/tests\.rhaiis\.workload_keys:/).textContent || '')
+  expect(preview).toHaveProperty(
+    ['spec', 'executionEngine', 'forge', 'configOverrides', 'tests.rhaiis.workload_keys'], ['ci-quick'],
+  )
+  fireEvent.click(submitButton)
+  await waitFor(() => expect(submit).toHaveBeenCalledWith(expect.objectContaining({
+    cluster: 'hera',
+    config_overrides: expect.objectContaining({ 'tests.rhaiis.workload_keys': ['ci-quick'] }),
+  })))
 })
