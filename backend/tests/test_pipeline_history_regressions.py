@@ -260,6 +260,39 @@ def test_failure_enrichment_does_not_backfill_migrated_history():
     ) is True
 
 
+@pytest.mark.parametrize(
+    ("phase", "completed_minutes_ago", "condition_minutes_ago", "visible"),
+    [
+        ("Failed", 20, [], False),
+        ("Failed", 20, [1], False),  # completion time takes precedence
+        ("Succeeded", 1, [20], True),
+        ("Stopped", None, [1, 20, None], True),  # newest usable transition wins
+        ("Failed", None, [20], False),
+        ("Failed", None, [None], False),
+        ("Running", None, [], True),
+    ],
+)
+def test_live_jobs_age_out_after_terminal_grace(
+    phase, completed_minutes_ago, condition_minutes_ago, visible,
+):
+    now = datetime.now(timezone.utc)
+
+    def timestamp(minutes):
+        return (now - timedelta(minutes=minutes)).isoformat()
+
+    status = {
+        "phase": phase,
+        "conditions": [
+            {"lastTransitionTime": timestamp(minutes) if minutes is not None else "invalid"}
+            for minutes in condition_minutes_ago
+        ],
+    }
+    if completed_minutes_ago is not None:
+        status["completionTime"] = timestamp(completed_minutes_ago)
+    job = {"metadata": {"name": "sample"}, "status": status}
+    assert bool(fournos_api._visible_live_jobs([job])) is visible
+
+
 def test_testing_list_sort_uses_latest_available_date():
     rows = [
         {
