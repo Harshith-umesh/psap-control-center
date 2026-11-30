@@ -27,6 +27,7 @@ from sqlalchemy.ext.asyncio import (
 from app.core.config import settings
 from app.core.database import AsyncSessionLocal
 from app.models.fournos_job import FournosCptRunJobArchive, FournosJob
+from app.services import cpt_run_versions
 from app.services.cpt_run_views import LOCAL_VERSION_OVERRIDE_KEY, cpt_group_id
 from app.services.fournos_k8s_client import is_lock_only
 
@@ -183,15 +184,6 @@ def _cpt_run_metadata(run: Any, child: Any) -> dict[str, Any]:
     return metadata
 
 
-def _merge_cpt_metadata(
-    source: dict[str, Any], stored: dict[str, Any], *, sync_versions: bool
-) -> dict[str, Any]:
-    metadata = {**source, **stored}
-    if sync_versions and not stored.get(LOCAL_VERSION_OVERRIDE_KEY):
-        metadata["version_label"] = source["version_label"]
-    return metadata
-
-
 async def backfill_archived_cpt_jobs(
     source_database_url: str,
     *,
@@ -240,6 +232,17 @@ async def backfill_archived_cpt_jobs(
             scanned += len(batch)
             async with target_sessions() as target:
                 async with target.begin():
+                    source_labels = {
+                        str(row["run_id"]): runs_by_id[row["run_id"]]["version_label"] or "Unspecified"
+                        for row in batch if row["run_id"] in runs_by_id
+                    }
+                    versions = await cpt_run_versions.lock_versions(target, set(source_labels))
+                    ambiguous = await cpt_run_versions.initialize_archive_versions(target, versions, source_labels)
+                    for key, state in versions.items():
+                        if key in ambiguous:
+                            logger.warning("CPT run %s has conflicting legacy labels; correct its version in Control Center", key)
+                        elif sync_versions or state.source_label is None:
+                            state.source_label = source_labels[key]
                     names = [row["job_name"] for row in batch if row.get("job_name")]
                     target_result = await target.execute(
                         select(FournosJob)
@@ -265,24 +268,28 @@ async def backfill_archived_cpt_jobs(
                         if run is None:
                             continue
                         run_id = str(run["id"])
+                        if run_id in ambiguous:
+                            continue
+                        state = versions[run_id]
                         metadata = _cpt_run_metadata(run, child)
                         job_name = child.get("job_name")
                         record = archives_by_id.get(str(child["id"]))
                         target_job = jobs_by_name.get(job_name) if job_name else None
+                        if target_job is not None and target_job.cpt_run_id not in (None, run_id):
+                            continue
+                        if record:
+                            metadata.update(record.cpt_run_metadata or {})
                         if target_job is not None:
-                            if target_job.cpt_run_id not in (None, run_id):
-                                continue
-                            existing_metadata = dict(target_job.cpt_run_metadata or {})
-                            archived_metadata = (record.cpt_run_metadata or {}) if record else {}
-                            if archived_metadata.get(LOCAL_VERSION_OVERRIDE_KEY) and not existing_metadata.get(
-                                LOCAL_VERSION_OVERRIDE_KEY
-                            ):
-                                existing_metadata[LOCAL_VERSION_OVERRIDE_KEY] = True
-                                existing_metadata["version_label"] = archived_metadata["version_label"]
+                            metadata.update(target_job.cpt_run_metadata or {})
+                        if state.local_label:
+                            metadata["version_label"] = state.local_label
+                            metadata[LOCAL_VERSION_OVERRIDE_KEY] = True
+                        elif sync_versions:
+                            metadata["version_label"] = state.source_label
+
+                        if target_job is not None:
                             target_job.cpt_run_id = run_id
-                            target_job.cpt_run_metadata = _merge_cpt_metadata(
-                                metadata, existing_metadata, sync_versions=sync_versions
-                            )
+                            target_job.cpt_run_metadata = metadata
                             target_job.cpt_group_id = cpt_group_id(
                                 target_job.cpt_run_metadata
                             )
@@ -317,11 +324,7 @@ async def backfill_archived_cpt_jobs(
                             target.add(record)
                             archived += 1
                         else:
-                            record.cpt_run_metadata = _merge_cpt_metadata(
-                                metadata,
-                                record.cpt_run_metadata or {},
-                                sync_versions=sync_versions,
-                            )
+                            record.cpt_run_metadata = metadata
                             record.cpt_group_id = cpt_group_id(record.cpt_run_metadata)
                             record.job_name = job_name
                             record.submission_status = child.get("submission_status") or "Submitting"

@@ -922,7 +922,19 @@ def test_rhaiis_submission_preserves_workload_list(monkeypatch, route, submitted
         )
         asyncio.run(fournos_api.submit_job(request, user=user))
     elif route == "edit":
-        asyncio.run(fournos_api.edit_and_submit_job("source", EditJobSubmitRequest(spec=spec), user=user))
+        spec["env"] = {
+            "PULL_PULL_SHA": "old-sha", "PULL_NUMBER": "42", "PULL_TITLE": "Old change",
+            "PULL_HEAD_REF": "old-branch", "REPO_OWNER": "team", "REPO_NAME": "repo",
+            "CONTROL_CENTER_REQUESTED_SHA": "old-sha",
+            "CONTROL_CENTER_PR_URL": "https://github.com/team/repo/pull/42",
+            "RUN_LABEL": "nightly",
+        }
+        edited = {**spec, "env": {**spec["env"], "PULL_PULL_SHA": "new-sha"}}
+        asyncio.run(fournos_api.edit_and_submit_job("source", EditJobSubmitRequest(spec=edited), user=user))
+        assert created[0]["spec"]["env"] == {"PULL_PULL_SHA": "new-sha", "RUN_LABEL": "nightly"}
+        assert persisted[0]["source_pr_number"] is None
+        assert persisted[0]["source_pr_url"] == persisted[0]["source_head_branch"] == ""
+        assert persisted[0]["source_requested_sha"] == persisted[0]["source_resolved_sha"] == "new-sha"
     else:
         asyncio.run(fournos_api.rerun_job("source", user=user))
 

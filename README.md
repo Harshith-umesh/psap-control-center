@@ -124,8 +124,11 @@ submissions, provide `FOURNOS_ARCHIVE_DATABASE_URL` through a deployment secret
 and set `FOURNOS_CPT_ARCHIVE_SYNC_INTERVAL_SECONDS` (for example, `300`). The
 backend imports CPT history on startup and repeats at the configured interval.
 A value of `0` disables the sync. The minimum interval is 60 seconds. It imports CPT submissions
-and linked job history. Fournos version corrections are pulled unless the
-version was explicitly edited in Control Center after sync support was deployed.
+and linked job history. A version corrected in Control Center applies to the whole run, including models
+imported later. On first sync, an existing local label that differs from Fournos
+is retained as a local correction. If several local labels disagree and their
+origin is ambiguous, the importer skips that run and logs its ID. Set its
+version in Control Center to resume sync for that run.
 
 For ongoing capture, configure Control Center's `FOURNOS_NAMESPACE` to the
 same namespace used by the Fournos UI deployment. The watcher performs an

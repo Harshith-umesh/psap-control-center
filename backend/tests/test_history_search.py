@@ -265,6 +265,8 @@ def test_history_filter_options_are_complete_and_deduplicated(monkeypatch):
         _scalar_result(["nightly", "h200"]),
         _scalar_result(["jira"]),
         _scalar_result(["PSAP-58"]),
+        _scalar_result(["retired-cluster"]),
+        _scalar_result(["forge-project"]),
     ])
 
     options = asyncio.run(db_service.get_history_filter_options(
@@ -274,6 +276,8 @@ def test_history_filter_options_are_complete_and_deduplicated(monkeypatch):
     assert options["identities"] == [
         "Alex Calhoun", "alex", "alex@example.com",
     ]
+    assert options["clusters"] == ["retired-cluster"]
+    assert options["projects"] == ["forge-project"]
     assert options["repositories"] == ["owner/repo"]
     assert options["pr_numbers"] == [42, 7]
     assert options["source_shas"] == ["a" * 40, "b" * 40]
@@ -298,6 +302,8 @@ def test_anonymous_history_options_never_query_or_return_identity(monkeypatch):
         _scalar_result(["v1.2.3"]),
         _scalar_result(["sha256:feedface"]),
         _scalar_result(["nightly"]),
+        _scalar_result(["hera"]),
+        _scalar_result(["forge-project"]),
     ])
 
     options = asyncio.run(db_service.get_history_filter_options(
@@ -305,4 +311,8 @@ def test_anonymous_history_options_never_query_or_return_identity(monkeypatch):
     ))
 
     assert options["identities"] == []
-    assert session.execute.await_count == 7
+    assert options["clusters"] == ["hera"]
+    assert options["projects"] == ["forge-project"]
+    for call in session.execute.await_args_list:
+        queried = str(call.args[0]).lower()
+        assert "requester_" not in queried and "fournos_jobs.owner" not in queried

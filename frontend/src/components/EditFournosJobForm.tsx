@@ -54,6 +54,9 @@ const rhaiisOverrideLabels: Record<string, string> = {
   'tests.rhaiis.slack_user': 'Slack member ID',
 }
 
+const prSourceKeys = ['PULL_NUMBER', 'PULL_TITLE', 'PULL_HEAD_REF', 'REPO_OWNER', 'REPO_NAME', 'CONTROL_CENTER_PR_URL', 'CONTROL_CENTER_REQUESTED_SHA']
+const managedEnvKeys = new Set([...prSourceKeys, 'PULL_PULL_SHA'])
+
 const control = 'input mt-1 w-full'
 const label = 'block text-sm font-medium text-gray-700'
 
@@ -75,6 +78,9 @@ export default function EditFournosJobForm({
   const hardware = asObject(sourceSpec.hardware)
   const originalEnv = asObject(sourceSpec.env)
   const originalBuild = String(originalEnv.PULL_PULL_SHA || '')
+  const [environment, setEnvironment] = useState(() => JSON.stringify(
+    Object.fromEntries(Object.entries(originalEnv).filter(([key]) => !managedEnvKeys.has(key))), null, 2,
+  ))
   const [cluster, setCluster] = useState(sourceCluster)
   const [pipeline, setPipeline] = useState(String(sourceSpec.pipeline || ''))
   const [priority, setPriority] = useState(String(sourceSpec.priority || ''))
@@ -94,12 +100,15 @@ export default function EditFournosJobForm({
   const submit = useEditSubmitJob(name)
   const { data: pipelines } = usePipelines()
   const { data: schema } = useProjectUiSchema(project || undefined)
-  const hearth = useHearthClusters()
+  const requiresHearth = project === 'rhaiis'
+  const hearth = useHearthClusters(requiresHearth)
   const hearthOptions = getHearthClusterOptions(hearth.data?.clusters ?? [])
-  const clusters = project === 'rhaiis' ? filterRhaiisSingleClusters(hearthOptions, schema?.ui_schema) : hearthOptions
+  const clusters = requiresHearth ? filterRhaiisSingleClusters(hearthOptions, schema?.ui_schema) : undefined
   const chosenCluster = hearth.data?.available && !hearth.isError
-    ? clusters.find((option) => normalizeClusterName(option.name) === normalizeClusterName(cluster))
+    ? clusters?.find((option) => normalizeClusterName(option.name) === normalizeClusterName(cluster))
     : undefined
+
+  const submissionCluster = requiresHearth ? chosenCluster?.name : cluster.trim()
 
   // A legacy job may list the cluster argument separately from its cluster
   // field. Keep its position in the Forge arguments when changing clusters.
@@ -130,7 +139,7 @@ export default function EditFournosJobForm({
 
     const owner = getDisplayName()
     if (owner) spec.owner = owner
-    spec.cluster = chosenCluster?.name || cluster.trim()
+    spec.cluster = submissionCluster || cluster.trim()
     spec.pipeline = pipeline.trim()
     spec.exclusive = exclusive
     if (priority) spec.priority = priority
@@ -144,14 +153,23 @@ export default function EditFournosJobForm({
     if (Object.keys(nextHardware).length) spec.hardware = nextHardware
     else delete spec.hardware
 
-    const env = { ...originalEnv }
-    const nextBuild = useLatestMain ? 'main' : buildSource.trim()
-    if (nextBuild !== originalBuild) {
-      for (const key of ['PULL_NUMBER', 'PULL_TITLE', 'REPO_OWNER', 'REPO_NAME']) delete env[key]
+    const env: unknown = JSON.parse(environment)
+    if (!env || typeof env !== 'object' || Array.isArray(env)
+      || Object.values(env).some((value) => typeof value !== 'string')) {
+      throw new Error('Environment variables must be a JSON object with string values.')
     }
-    if (nextBuild) env.PULL_PULL_SHA = nextBuild
-    else delete env.PULL_PULL_SHA
-    if (Object.keys(env).length) spec.env = env
+    if (Object.keys(env).some((key) => managedEnvKeys.has(key))) {
+      throw new Error('Use Build Source to change the revision. PR metadata is managed automatically.')
+    }
+    const nextEnv: Spec = { ...env }
+    const nextBuild = useLatestMain ? 'main' : buildSource.trim()
+    if (nextBuild === originalBuild) {
+      for (const key of prSourceKeys) {
+        if (Object.prototype.hasOwnProperty.call(originalEnv, key)) nextEnv[key] = originalEnv[key]
+      }
+    }
+    if (nextBuild) nextEnv.PULL_PULL_SHA = nextBuild
+    if (Object.keys(nextEnv).length) spec.env = nextEnv
     else delete spec.env
 
     const nextArgs = args.map((arg, index) => index === clusterArgIndex ? spec.cluster : arg)
@@ -178,7 +196,7 @@ export default function EditFournosJobForm({
   async function handleSubmit(event: FormEvent) {
     event.preventDefault()
     setError('')
-    if (!chosenCluster) {
+    if (requiresHearth && !chosenCluster) {
       setError('Choose a valid cluster from Hearth before submitting.')
       return
     }
@@ -198,7 +216,7 @@ export default function EditFournosJobForm({
     setOverrides((rows) => rows.map((row) => row.id === id ? { ...row, ...patch } : row))
   }
 
-  const invalidOriginalCluster = hearth.data?.available && !chosenCluster
+  const invalidOriginalCluster = requiresHearth && hearth.data?.available && !chosenCluster
   return (
     <form className="rounded-xl border border-indigo-200 bg-white p-4 shadow-sm sm:p-5" onSubmit={handleSubmit}>
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -224,8 +242,8 @@ export default function EditFournosJobForm({
             value={cluster}
             onChange={setCluster}
             clusterOptions={clusters}
-            clusterOptionsLoading={hearth.isLoading}
-            clusterOptionsUnavailable={hearth.isError || hearth.data?.available === false}
+            clusterOptionsLoading={requiresHearth && hearth.isLoading}
+            clusterOptionsUnavailable={requiresHearth && (hearth.isError || hearth.data?.available === false)}
             required
           />
           {invalidOriginalCluster && <p className="mt-1 text-sm text-amber-700">Choose a cluster ID from Hearth, such as <code>hera</code>.</p>}
@@ -249,25 +267,31 @@ export default function EditFournosJobForm({
         {useLatestMain && <p className="mt-1 text-sm text-amber-700">Changes on main may cause failures and make this run harder to reproduce.</p>}
       </fieldset>
 
-      {args.some((_, i) => i !== clusterArgIndex) && (
-        <fieldset className="my-4 rounded-lg border border-gray-200 p-3">
-          <legend className="px-1 text-sm font-semibold text-gray-900">Forge arguments</legend>
-          <div className="grid gap-3 sm:grid-cols-2">
-            {args.map((arg, index) => {
-              if (index === clusterArgIndex) return null
-              const field = argumentFields[index]
-              const listId = `${formId}-arg-${index}`
-              return (
-                <label key={index} className={label}>{field?.label || `Forge argument ${index + 1}`}
-                  <input className={control} list={field ? listId : undefined} value={arg}
-                    onChange={(event) => setArgs((items) => items.map((item, i) => i === index ? event.target.value : item))} />
-                  {field && <datalist id={listId}>{field.options.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</datalist>}
-                </label>
-              )
-            })}
-          </div>
-        </fieldset>
-      )}
+      <fieldset className="my-4 rounded-lg border border-gray-200 p-3">
+        <legend className="px-1 text-sm font-semibold text-gray-900">Forge arguments</legend>
+        <div className="grid gap-3 sm:grid-cols-2">
+          {args.map((arg, index) => {
+            if (index === clusterArgIndex) return null
+            const field = argumentFields[index]
+            const listId = `${formId}-arg-${index}`
+            return (
+              <label key={index} className={label}>{field?.label || `Forge argument ${index + 1}`}
+                <input className={control} list={field ? listId : undefined} value={arg}
+                  onChange={(event) => setArgs((items) => items.map((item, i) => i === index ? event.target.value : item))} />
+                {field && <datalist id={listId}>{field.options.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</datalist>}
+              </label>
+            )
+          })}
+        </div>
+        <button type="button" className="btn-secondary mt-2" onClick={() => setArgs((items) => [...items, ''])}>Add argument</button>
+      </fieldset>
+
+      <details className="my-4 rounded-lg border border-gray-200 p-3">
+        <summary className="cursor-pointer text-sm font-semibold">Environment variables</summary>
+        <label className={label}>Job environment (JSON)
+          <textarea className={control} rows={4} value={environment} onChange={(event) => setEnvironment(event.target.value)} />
+        </label>
+      </details>
 
       <fieldset className="my-4 space-y-3 rounded-lg border border-gray-200 p-3">
         <legend className="px-1 text-sm font-semibold text-gray-900">Config overrides</legend>
@@ -294,7 +318,7 @@ export default function EditFournosJobForm({
       {preview && <YamlPreview yaml={preview} defaultOpen={false} />}
       {error && <p role="alert" className="mt-2 text-sm text-red-600">{error}</p>}
       <div className="mt-3 flex justify-end">
-        <button type="submit" disabled={submit.isPending || !chosenCluster || !project} className="btn-primary">
+        <button type="submit" disabled={submit.isPending || !submissionCluster || !project} className="btn-primary">
           {submit.isPending ? 'Submitting…' : 'Submit as new job'}
         </button>
       </div>
