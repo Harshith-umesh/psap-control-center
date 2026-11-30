@@ -84,7 +84,7 @@ from app.schemas.ui_schema import ProjectUiSchemaResponse, UiPipeline
 from app.services import fournos_db_service as db_svc
 from app.services import cpt_run_views
 from app.services.job_name_search import compile_job_name_pattern
-from app.services import rhaiis_inference_logs
+from app.services import rhaiis_inference_logs, rhaiis_submission
 from app.services import fournos_k8s_client as k8s
 from app.services.hearth_service import get_hearth_service
 from app.services import cpt_run_versions, pipeline_definitions
@@ -1651,6 +1651,8 @@ async def rerun_job(job_name: str, user=Depends(require_admin)):
     cpt_run_id, cpt_run_metadata = cpt_run_views.build_new_cpt_attempt(
         source_db_job, spec, spec["owner"]
     )
+    if cpt_run_id and project == "rhaiis":
+        forge = rhaiis_submission.repair_cpt_clone(spec, forge, cpt_run_metadata)
 
     new_name = k8s.sanitize_job_name("forge-{}".format(project))
     body = {
@@ -1808,6 +1810,8 @@ async def edit_and_submit_job(
     cpt_run_id, cpt_run_metadata = cpt_run_views.build_new_cpt_attempt(
         source_db_job, spec, owner
     )
+    if cpt_run_id and project == "rhaiis":
+        forge = rhaiis_submission.repair_cpt_clone(spec, forge, cpt_run_metadata)
     new_name = k8s.sanitize_job_name("forge-{}".format(project))
     body = {
         "apiVersion": "{}/{}".format(
@@ -2250,7 +2254,25 @@ async def _load_cpt_run_groups(group_ids: list[str]) -> list[dict[str, Any]]:
             stop_requested_at=archived.stop_requested_at,
             cpt_stop_message=archived.stop_message,
         ))
-    return cpt_run_views.build_cpt_run_groups(jobs)
+    groups = cpt_run_views.build_cpt_run_groups(jobs)
+    legacy_groups = [
+        group for group in groups
+        if group["project"] == "rhaiis" and group["configured_model_count"] is None
+    ]
+    if legacy_groups:
+        schema = await project_ui_schema.get_schema("rhaiis")
+        counts = {
+            pipeline.key: len(pipeline.models)
+            for mode in (schema.modes if schema else [])
+            if mode.id == "cpt"
+            for pipeline in mode.pipelines
+        }
+        for group in legacy_groups:
+            count = counts.get(group["pipeline_key"])
+            if count is not None:
+                group["configured_model_count"] = count
+                group["configured_model_count_from_catalog"] = True
+    return groups
 
 
 _CPT_FILTER_OPTIONS_CACHE: dict[bool, tuple[float, dict[str, list[str]]]] = {}
@@ -2681,7 +2703,8 @@ async def submit_matrix(req: SubmitMatrixRequest, user=Depends(require_auth)):
         await _validate_matrix_submission(req)
     )
     is_cpt_submission = req.matrix_mode_id.strip() == "cpt"
-    if req.project.strip().lower() == "rhaiis" and is_cpt_submission:
+    is_rhaiis_cpt = req.project.strip().lower() == "rhaiis" and is_cpt_submission
+    if is_rhaiis_cpt:
         if not req.version_label.strip():
             raise HTTPException(400, "Version label is required for RHAIIS CPT submissions")
         if not req.engine_version.strip():
@@ -2695,6 +2718,8 @@ async def submit_matrix(req: SubmitMatrixRequest, user=Depends(require_auth)):
     matrix_gpu_type = str(
         getattr(selected_pipeline, "gpu_type", None) or req.gpu_type
     ).strip()
+    if is_rhaiis_cpt and (not matrix_accelerator or not matrix_engine):
+        raise HTTPException(400, "Engine and accelerator are required for RHAIIS CPT submissions")
     try:
         normalized_work_items = normalize_work_items(req.work_items)
         normalized_run_group_ids = normalize_group_ids(req.run_group_ids)
@@ -2768,6 +2793,15 @@ async def submit_matrix(req: SubmitMatrixRequest, user=Depends(require_auth)):
         project_adapters.add_matrix_workload_override(
             req.project, job_overrides, model_workloads
         )
+        if is_rhaiis_cpt:
+            rhaiis_submission.add_cpt_launch_overrides(
+                job_overrides,
+                engine=matrix_engine,
+                accelerator=matrix_accelerator,
+                tp=model_item.tp,
+                version_label=req.version_label.strip(),
+                engine_version=req.engine_version.strip(),
+            )
         prepared_overrides.append(
             project_adapters.normalize_overrides(req.project, job_overrides)
         )
@@ -2776,13 +2810,23 @@ async def submit_matrix(req: SubmitMatrixRequest, user=Depends(require_auth)):
     for (model_item, model_workloads), job_name, job_overrides in zip(
         selected_models, job_names, prepared_overrides
     ):
-        args = list(req.args) + [model_item.key] + model_workloads
+        model_preset = (
+            rhaiis_submission.cpt_model_preset(model_item.key)
+            if is_rhaiis_cpt else model_item.key
+        )
+        args = (
+            [matrix_accelerator, matrix_engine, matrix_cluster, model_preset]
+            if is_rhaiis_cpt else list(req.args) + [model_item.key] + model_workloads
+        )
         display_name = "{}-{}-{}".format(req.project, model_item.key, matrix_cluster)
         env = dict(source_env)
         cpt_run_metadata = {
             **cpt_run_base,
             "model_key": model_item.key,
-            "model_name": model_item.label.strip() or model_item.key,
+            "model_name": (
+                model_item.key if is_rhaiis_cpt else model_item.label.strip() or model_item.key
+            ),
+            "model_preset": model_preset,
             "workloads": list(model_workloads),
         } if cpt_run_id else {}
 
@@ -2811,6 +2855,8 @@ async def submit_matrix(req: SubmitMatrixRequest, user=Depends(require_auth)):
                 "gpuType": matrix_gpu_type or "unknown",
                 "gpuCount": model_gpu_count or 1,
             }
+        if is_rhaiis_cpt:
+            spec["secretRefs"] = list(rhaiis_submission.CPT_SECRET_REFS)
         _apply_scheduling(spec, req.schedule, req.scheduled_start_time)
 
         body: dict[str, Any] = {

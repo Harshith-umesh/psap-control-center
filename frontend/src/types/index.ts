@@ -979,7 +979,8 @@ export interface CptRunAttempt {
   created_at: string
   owner: string
   source: string
-  jobs: Array<{ name: string | null; model: string; status: string }>
+  profiles: string[]
+  jobs: Array<{ name: string | null; model: string; status: string; workloads: string[]; message: string }>
 }
 
 export interface CptRunGroup {
@@ -997,6 +998,7 @@ export interface CptRunGroup {
   models: CptRunModel[]
   profiles: string[]
   configured_model_count: number | null
+  configured_model_count_from_catalog?: boolean
   submitted_model_count: number
   not_submitted_model_count: number
   passed_profile_count: number

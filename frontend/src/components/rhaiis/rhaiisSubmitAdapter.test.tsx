@@ -152,6 +152,26 @@ describe('RHAIIS submission adapter', () => {
 })
 
 describe('matrix override precedence', () => {
+  it('previews the Forge preset, selected image, and tensor parallel size for a CPT variant', () => {
+    const adapter = getProjectSubmitAdapter('rhaiis')!
+    const imageKey = 'rhaiis.engines.vllm.images.amd'
+    const tpKey = 'rhaiis.engines.vllm.args.tensor-parallel-size'
+    const preview = adapter.buildMatrixLaunchPreview!(
+      { key: 'gpt-oss-120b/tp4', label: 'GPT OSS 120B', tp: 4, overrides: {} },
+      'mi355x',
+      { accelerator: 'amd', engine: 'vllm', engine_version: 'vllm:test', version: 'release' },
+      { [imageKey]: 'catalog', 'tests.rhaiis.version': 'catalog', 'tests.rhaiis.workload_keys': ['profile6'] },
+    )
+
+    expect(preview.forgeArgs).toEqual(['amd', 'vllm', 'mi355x', 'gpt-oss-120b'])
+    expect(preview.overrides).toMatchObject({
+      [imageKey]: 'vllm:test',
+      [tpKey]: 4,
+      'tests.rhaiis.version': 'release',
+      'tests.rhaiis.workload_keys': ['profile6'],
+    })
+  })
+
   it('applies explicit form and advanced overrides after pipeline defaults', () => {
     expect(
       mergeMatrixConfigOverrides(
