@@ -2,16 +2,19 @@
 
 ## Branch Protection
 
-The `main` branch is protected. All changes must go through a pull request with at least one approval.
+Target `development` for feature, fix, and documentation PRs. To promote to
+`main`, the **Development promotion** check requires this repository's
+`development` branch as the source, and one reviewer must approve. Repository
+admins can bypass protection for an emergency. Merge any production hotfix
+back into `development` before the next promotion.
 
 ## Workflow
 
-1. **Create a branch** from `main`:
+1. **Create a branch** from the latest `development` commit.
 
    ```bash
-   git checkout main
-   git pull
-   git checkout -b your-branch-name
+   git fetch origin
+   git switch --no-track -c your-branch-name origin/development
    ```
 
 2. **Make your changes** and commit:
@@ -30,14 +33,38 @@ The `main` branch is protected. All changes must go through a pull request with 
 4. **Open a Pull Request** on GitHub:
 
    ```bash
-   gh pr create --title "Your PR title" --body "Description of changes"
+   gh pr create --base development --title "Your PR title" --body "Description of changes"
    ```
 
-   Or use the link GitHub prints after pushing.
+   In the GitHub web form, select `development` as the base branch.
 
-5. **Get a review** — at least one team member must approve.
+5. **Get a review.** Ask a team member to review and approve your changes.
 
-6. **Merge** — once approved, merge via GitHub. Delete the branch after merging.
+6. **Merge the PR** into `development` and delete your feature branch.
+
+## Prepare and promote a release
+
+1. **Review the version PR on dev.** Release Please reads commits merged into
+   `development`. A `fix:` proposes a patch, a `feat:` a minor version, and
+   a breaking change such as `feat!:` a major version. Review the changelog
+   and version files in the generated PR, merge it into `development`, and
+   verify the release on dev.
+2. **Open the production PR.** In GitHub, choose **base: main** and
+   **compare: development**, or run `gh pr create --base main --head development`
+   from the repository. Once the promotion check passes and a reviewer approves,
+   select **Create a merge commit** so the release workflow can verify the
+   promoted development revision.
+3. **Verify publication.** On `main`, the **Release Please** workflow publishes
+   the versioned backend and frontend images to Quay, then creates the GitHub
+   Release with the reviewed changelog.
+
+**To run Release Please manually**, open **Actions → Release Please → Run workflow**
+and choose the branch. Select `development` to prepare or update a version PR,
+or `main` to retry publication after promotion. The CLI equivalents are
+`gh workflow run release-please.yml --ref development` and
+`gh workflow run release-please.yml --ref main`. To request a specific next
+version, include a commit footer such as `Release-As: 2.0.0` in a change merged
+into `development` before merging the version PR. See the [release guide](RELEASING.md).
 
 ## Commit Messages
 
@@ -172,14 +199,7 @@ Typical flow for the corresponding frontend work:
 
 ## Deploying Changes to OCP
 
-After your PR is merged to `main`:
-
-```bash
-git checkout main && git pull
-
-# Rebuild whichever changed
-oc start-build psap-control-center-backend --from-dir=./backend --follow
-oc start-build psap-control-center-frontend --from-dir=./frontend --follow
-```
-
-Pods restart automatically with the new images. See [deploy/README.md](../deploy/README.md) for the full deployment guide.
+Merges to `development` trigger **Dev Build & Push** (`:dev` images). Merges to
+`main` trigger **Prod Build & Push** (`:latest` images). Each environment's
+OpenShift image updater rolls out changed images. For rollout checks or a
+manual rebuild, see the [deployment guide](../deploy/README.md).
