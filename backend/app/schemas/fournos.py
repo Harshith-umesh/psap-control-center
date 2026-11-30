@@ -339,6 +339,8 @@ class HistoryFilterOptionsResponse(BaseModel):
     """Known values available to History's editable filter controls."""
 
     identities: List[str] = Field(default_factory=list)
+    clusters: List[str] = Field(default_factory=list)
+    projects: List[str] = Field(default_factory=list)
     repositories: List[str] = Field(default_factory=list)
     pr_numbers: List[int] = Field(default_factory=list)
     source_shas: List[str] = Field(default_factory=list)
@@ -416,7 +418,7 @@ class SubmitJobRequest(BaseModel):
     # the authenticated requester's verified display name.
     owner: str = ""
     exclusive: bool = False
-    config_overrides: Dict[str, str] = Field(default_factory=dict)
+    config_overrides: Dict[str, Any] = Field(default_factory=dict)
     pull_request: Optional[PullRequestSelection] = None
     pull_sha: str = ""
     # RHAIIS requires either a pinned commit/release/PR SHA or an explicit
@@ -473,7 +475,7 @@ class SubmitMatrixRequest(BaseModel):
     # Shared args/overrides applied to every generated job (e.g. the
     # mode's own accelerator/engine/cluster field selections).
     args: List[str] = Field(default_factory=list)
-    config_overrides: Dict[str, str] = Field(default_factory=dict)
+    config_overrides: Dict[str, Any] = Field(default_factory=dict)
     models: List[SubmitMatrixModelInput]
     workloads: List[str]
     # The selected schema mode/pipeline are validated by the backend before

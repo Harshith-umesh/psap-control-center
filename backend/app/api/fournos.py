@@ -233,6 +233,15 @@ def _normalize_rhaiis_overrides(
     return project_adapters.normalize_overrides(project, overrides)
 
 
+def _normalize_cloned_rhaiis_spec(spec: dict[str, Any], forge: dict[str, Any]) -> dict[str, Any]:
+    overrides = forge.get("configOverrides")
+    if forge.get("project") != "rhaiis" or not isinstance(overrides, dict):
+        return forge
+    forge = {**forge, "configOverrides": _normalize_rhaiis_overrides("rhaiis", overrides)}
+    spec["executionEngine"] = {**spec["executionEngine"], "forge": forge}
+    return forge
+
+
 # ─── helper functions ────────────────────────────────────────────────────
 
 def _enqueue_stream_item(
@@ -1600,6 +1609,7 @@ async def rerun_job(job_name: str, user=Depends(require_admin)):
     spec = dict(job.get("spec", {}))
     forge = spec.get("executionEngine", {}).get("forge", {})
     project = forge.get("project", "unknown")
+    forge = _normalize_cloned_rhaiis_spec(spec, forge)
     spec.pop("shutdown", None)
     if settings.FOURNOS_DEFAULT_JOB_TTL:
         spec.setdefault("ttl", settings.FOURNOS_DEFAULT_JOB_TTL)
@@ -1746,6 +1756,7 @@ async def edit_and_submit_job(
 
     owner = _verified_owner(user)
     project = str(forge["project"]).strip()
+    forge = _normalize_cloned_rhaiis_spec(spec, forge)
     spec.pop("shutdown", None)
     spec["owner"] = owner
     if settings.FOURNOS_DEFAULT_JOB_TTL:
@@ -2427,13 +2438,17 @@ async def update_cpt_run_version(run_id: str, request: Request, _=Depends(requir
 
     async with AsyncSessionLocal() as session, session.begin():
         result = await session.execute(
-            select(FournosJob).where(FournosJob.cpt_run_id == run_id)
+            select(FournosJob)
+            .where(FournosJob.cpt_run_id == run_id)
+            .order_by(FournosJob.name)
+            .with_for_update()
         )
         jobs = result.scalars().all()
         archive_result = await session.execute(
-            select(FournosCptRunJobArchive).where(
-                FournosCptRunJobArchive.run_id == run_id
-            )
+            select(FournosCptRunJobArchive)
+            .where(FournosCptRunJobArchive.run_id == run_id)
+            .order_by(FournosCptRunJobArchive.id)
+            .with_for_update()
         )
         archive_jobs = archive_result.scalars().all()
         if not jobs and not archive_jobs:
@@ -2441,11 +2456,13 @@ async def update_cpt_run_version(run_id: str, request: Request, _=Depends(requir
         for job in jobs:
             metadata = dict(job.cpt_run_metadata or {})
             metadata["version_label"] = version_label
+            metadata[cpt_run_views.LOCAL_VERSION_OVERRIDE_KEY] = True
             job.cpt_run_metadata = metadata
             job.cpt_group_id = cpt_run_views.cpt_group_id(metadata)
         for archive_job in archive_jobs:
             metadata = dict(archive_job.cpt_run_metadata or {})
             metadata["version_label"] = version_label
+            metadata[cpt_run_views.LOCAL_VERSION_OVERRIDE_KEY] = True
             archive_job.cpt_run_metadata = metadata
             archive_job.cpt_group_id = cpt_run_views.cpt_group_id(metadata)
         await session.flush()
@@ -2701,11 +2718,11 @@ async def submit_matrix(req: SubmitMatrixRequest, user=Depends(require_auth)):
         job_overrides: dict[str, Any] = dict(selected_pipeline.overrides)
         job_overrides.update(req.config_overrides)
         job_overrides.update(model_item.overrides)
-        job_overrides = project_adapters.normalize_overrides(
-            req.project, job_overrides
-        )
         project_adapters.add_matrix_workload_override(
             req.project, job_overrides, model_workloads
+        )
+        job_overrides = project_adapters.normalize_overrides(
+            req.project, job_overrides
         )
 
         display_name = "{}-{}-{}".format(req.project, model_item.key, matrix_cluster)

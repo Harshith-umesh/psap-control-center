@@ -598,6 +598,8 @@ export interface HistoryPreferenceResponse {
 
 export interface HistoryFilterOptionsResponse {
   identities: string[]
+  clusters?: string[]
+  projects?: string[]
   repositories: string[]
   pr_numbers: number[]
   source_shas: string[]
@@ -865,7 +867,7 @@ export interface SubmitJobRequest {
   /** Compatibility/display field; the backend records the authenticated requester. */
   owner: string
   exclusive: boolean
-  config_overrides: Record<string, string>
+  config_overrides: Record<string, unknown>
   pull_request?: PullRequestSelection | null
   pull_sha: string
   use_latest_main?: boolean
@@ -905,7 +907,7 @@ export interface SubmitMatrixRequest {
   cluster: string
   pipeline: string
   args: string[]
-  config_overrides: Record<string, string>
+  config_overrides: Record<string, unknown>
   models: SubmitMatrixModelInput[]
   workloads: string[]
   matrix_mode_id: string

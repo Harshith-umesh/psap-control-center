@@ -27,6 +27,7 @@ import { useClusters } from '../hooks/useClusters'
 import { useHearthClusters } from '../hooks/useHearth'
 import DynamicSubmitForm, { type MatrixClusterConstraints } from '../components/DynamicSubmitForm'
 import ClusterCombobox from '../components/ClusterCombobox'
+import { FournosPriorityOptions } from '../components/FournosPriorityOptions'
 import ClusterScheduleModal from '../components/ClusterScheduleModal'
 import AcceleratorQueueSummary from '../components/AcceleratorQueueSummary'
 import ClusterActivityModal from '../components/ClusterActivityModal'
@@ -46,8 +47,8 @@ import CptJobsPanel from '../components/CptJobsPanel'
 import JobNameSearch from '../components/JobNameSearch'
 import {
   filterCptClusterOptions,
+  filterRhaiisSingleClusters,
   getHearthClusterOptions,
-  isCptClusterOptionSelected,
   normalizeClusterName,
 } from '../utils/cptClusterOptions'
 import {
@@ -610,14 +611,40 @@ function SubmitForm({ onSubmitted }: { onSubmitted?: (name: string) => void }) {
   const [scheduling, setScheduling] = useState<JobScheduling>({ mode: 'now' })
   const [scheduleModalOpen, setScheduleModalOpen] = useState(false)
   const createLock = useCreateClusterLock()
-  const useHearthForCpt = jobType === 'forge'
-    && project.trim().toLowerCase() === 'rhaiis'
-    && rhaiisCptMode
+  const { data: uiSchemaResp, isFetching: isFetchingUiSchema } = useProjectUiSchema(project || undefined)
+  const dynamicSchema = uiSchemaResp?.found ? uiSchemaResp.ui_schema : null
+  const useHearthForRhaiis = jobType === 'forge' && project === 'rhaiis'
+  const useHearthForCpt = useHearthForRhaiis && rhaiisCptMode
   const {
     data: hearthClustersData,
     isLoading: hearthClustersLoading,
     isError: hearthClustersError,
-  } = useHearthClusters(useHearthForCpt)
+  } = useHearthClusters(useHearthForRhaiis)
+  const hearthClusterOptions = useMemo(
+    () => getHearthClusterOptions(hearthClustersData?.clusters || []),
+    [hearthClustersData],
+  )
+  const compatibleCptClusterOptions = useMemo(
+    () => filterCptClusterOptions(
+      hearthClusterOptions,
+      matrixClusterConstraints?.allowedClusterNames || [],
+      matrixClusterConstraints?.gpuType || '',
+    ),
+    [hearthClusterOptions, matrixClusterConstraints],
+  )
+  const singleRhaiisClusterOptions = useMemo(
+    () => filterRhaiisSingleClusters(hearthClusterOptions, dynamicSchema),
+    [hearthClusterOptions, dynamicSchema],
+  )
+  const clusterOptions = useHearthForCpt ? compatibleCptClusterOptions : singleRhaiisClusterOptions
+  const selectedHearthCluster = clusterOptions.find(
+    (option) => normalizeClusterName(option.name) === normalizeClusterName(cluster),
+  )
+  const hearthClustersUnavailable = hearthClustersError
+    || (!!hearthClustersData && !hearthClustersData.available)
+  const submissionCluster = useHearthForRhaiis
+    ? (hearthClustersData?.available && !hearthClustersError ? selectedHearthCluster?.name || '' : '')
+    : cluster
 
   useEffect(() => {
     const stage = submitFlowStage(submitSearchParams)
@@ -657,7 +684,7 @@ function SubmitForm({ onSubmitted }: { onSubmitted?: (name: string) => void }) {
     isFetching: clusterOverviewFetching,
     isError: clusterOverviewError,
     refetch: refetchClusterOverview,
-  } = useClusterOverview(jobType === 'forge' ? cluster || undefined : undefined)
+  } = useClusterOverview(jobType === 'forge' ? submissionCluster || undefined : undefined)
 
   const [activityOpen, setActivityOpen] = useState(false)
   const checkedActivity = useRef(false)
@@ -666,11 +693,11 @@ function SubmitForm({ onSubmitted }: { onSubmitted?: (name: string) => void }) {
     setActivityOpen(false)
   }, [cluster, jobType])
   useEffect(() => {
-    if (jobType !== 'forge' || step !== 2 || !clusterOverview || clusterOverview.cluster !== cluster || checkedActivity.current) return
+    if (jobType !== 'forge' || step !== 2 || !clusterOverview || clusterOverview.cluster !== submissionCluster || checkedActivity.current) return
     if (clusterOverviewFetching || clusterOverviewError || !hasUpcomingClusterActivity(clusterOverview)) return
     checkedActivity.current = true
     setActivityOpen(true)
-  }, [cluster, clusterOverview, clusterOverviewFetching, clusterOverviewError, jobType, step])
+  }, [submissionCluster, clusterOverview, clusterOverviewFetching, clusterOverviewError, jobType, step])
 
   const selectedProject = useMemo(
     () => projects?.find((p: ForgeProject) => p.name === project),
@@ -680,37 +707,11 @@ function SubmitForm({ onSubmitted }: { onSubmitted?: (name: string) => void }) {
     () => registeredClusters?.clusters.find((item: Cluster) => item.name === cluster),
     [registeredClusters, cluster]
   )
-  const hearthClusterOptions = useMemo(
-    () => getHearthClusterOptions(hearthClustersData?.clusters || []),
-    [hearthClustersData],
-  )
-  const compatibleCptClusterOptions = useMemo(
-    () => filterCptClusterOptions(
-      hearthClusterOptions,
-      matrixClusterConstraints?.allowedClusterNames || [],
-      matrixClusterConstraints?.gpuType || '',
-    ),
-    [hearthClusterOptions, matrixClusterConstraints],
-  )
-  const selectedHearthCluster = useMemo(
-    () => compatibleCptClusterOptions.find(
-      (item) => normalizeClusterName(item.name) === normalizeClusterName(cluster),
-    ),
-    [compatibleCptClusterOptions, cluster],
-  )
-  const selectedCluster = useHearthForCpt ? selectedHearthCluster : registeredSelectedCluster
-  const matrixClusterValid = useMemo(() => {
-    if (!useHearthForCpt) return true
-    if (!matrixClusterConstraints || !hearthClustersData?.available) return false
-    return isCptClusterOptionSelected(cluster, compatibleCptClusterOptions)
-  }, [useHearthForCpt, matrixClusterConstraints, hearthClustersData, cluster, compatibleCptClusterOptions])
-  const hearthClustersUnavailable = hearthClustersError
-    || (!!hearthClustersData && !hearthClustersData.available)
+  const selectedCluster = useHearthForRhaiis ? selectedHearthCluster : registeredSelectedCluster
+  const matrixClusterValid = !!matrixClusterConstraints && !!submissionCluster
 
   // Any project that publishes a projects/<name>/ui/submit.yaml in Forge
   // gets a fully dynamic form for free — see docs/ui-schema-spec.md.
-  const { data: uiSchemaResp, isFetching: isFetchingUiSchema } = useProjectUiSchema(project || undefined)
-  const dynamicSchema = uiSchemaResp?.found ? uiSchemaResp.ui_schema : null
   const refreshUiSchema = useRefreshProjectUiSchema()
   const projectUiSettings = getForgeProjectUiSettings(project)
   const { data: githubReleases } = useGithubReleases(projectUiSettings.loadsPublishedReleases)
@@ -801,12 +802,13 @@ function SubmitForm({ onSubmitted }: { onSubmitted?: (name: string) => void }) {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
+    if (!submissionCluster.trim()) return
     const overrides = configOverrides
 
     try {
       const result = await submitJob.mutateAsync({
         project,
-        cluster,
+        cluster: submissionCluster,
         pipeline,
         preset,
         version,
@@ -1065,14 +1067,17 @@ function SubmitForm({ onSubmitted }: { onSubmitted?: (name: string) => void }) {
                 onChange={setCluster}
                 required
                 inputClassName="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm"
-                clusterOptions={useHearthForCpt ? compatibleCptClusterOptions : undefined}
-                clusterOptionsLoading={useHearthForCpt && hearthClustersLoading}
-                clusterOptionsUnavailable={useHearthForCpt && hearthClustersUnavailable}
-                emptyStateMessage={matrixClusterConstraints?.allowedClusterNames.length
-                  ? 'No Hearth clusters match the cluster IDs configured for this CPT pipeline.'
-                  : 'No Hearth clusters match this CPT pipeline GPU type.'}
+                clusterOptions={useHearthForRhaiis ? clusterOptions : undefined}
+                clusterOptionsLoading={useHearthForRhaiis && hearthClustersLoading}
+                clusterOptionsUnavailable={useHearthForRhaiis && hearthClustersUnavailable}
+                emptyStateMessage={useHearthForCpt
+                  ? 'No Hearth clusters match the selected CPT pipeline.'
+                  : 'No RHAIIS clusters are available from Hearth.'}
               />
-              {useHearthForCpt && hearthClustersUnavailable && (
+              {useHearthForRhaiis && !useHearthForCpt && hearthClustersData?.available && cluster.trim() && !submissionCluster && (
+                <p className="mt-1 text-xs font-medium text-amber-700">Select a cluster ID from Hearth.</p>
+              )}
+              {useHearthForRhaiis && hearthClustersUnavailable && (
                 <p className="mt-1 text-xs font-medium text-amber-700">
                   Hearth cluster inventory is unavailable. Check the Hearth connection and retry.
                 </p>
@@ -1122,11 +1127,7 @@ function SubmitForm({ onSubmitted }: { onSubmitted?: (name: string) => void }) {
                 onChange={(e) => setPriority(e.target.value)}
                 className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm"
               >
-                <option value="manual">manual — 200 (highest, Intlab)</option>
-                <option value="nightly">nightly — 100 (Intlab)</option>
-                <option value="presubmit">presubmit — 50 (Intlab)</option>
-                <option value="adhoc">adhoc — 10 (lowest, Intlab)</option>
-                <option value="">Cluster default (no priority class)</option>
+                <FournosPriorityOptions value={priority} />
               </select>
               <p className="mt-1 text-xs text-gray-500">
                 Priority affects queue order: when a cluster is busy, higher-priority jobs may run ahead of lower-priority jobs. CPT runs default to nightly. Choose Cluster default to let the cluster apply its own scheduling policy.
@@ -1399,7 +1400,7 @@ function SubmitForm({ onSubmitted }: { onSubmitted?: (name: string) => void }) {
           key={project}
           project={project}
           schema={dynamicSchema}
-          basics={{ cluster, clusterGpuType: selectedCluster?.gpu_type || '', pipeline, owner, priority, exclusive, pullSha, pullRequest, useLatestMain, prLabel: prSearch || pullSha, scheduling, workItems, runGroupIds, runGroups }}
+          basics={{ cluster: submissionCluster, clusterGpuType: selectedCluster?.gpu_type || '', pipeline, owner, priority, exclusive, pullSha, pullRequest, useLatestMain, prLabel: prSearch || pullSha, scheduling, workItems, runGroupIds, runGroups }}
           step={rhaiisSinglePage ? 2 : step - 1}
           singlePage={rhaiisSinglePage}
           onBack={() => navigateSubmitStage('forge', step - 1)}
@@ -1871,7 +1872,7 @@ export default function Testing() {
     isLoading: liveJobSummaryLoading,
     isError: liveJobSummaryError,
     refetch: refetchLiveJobSummary,
-  } = useFournosLiveJobSummary(activeTab === 'queued')
+  } = useFournosLiveJobSummary(activeTab === 'queued' || activeTab === 'live')
   const initialHistoryRef = useRef(historyViewFromParams(searchParams))
   const initialHistory = initialHistoryRef.current
   const parsedInitialPage = Number(searchParams.get('page'))
@@ -2167,10 +2168,24 @@ export default function Testing() {
   const { data: clustersData } = useClusters()
   const { data: forgeProjects } = useForgeProjects()
 
-  const filterClusterNames = useMemo(
-    () => (clustersData?.clusters || []).map((c: Cluster) => c.name),
-    [clustersData]
-  )
+  const { data: filterHearthClusters } = useHearthClusters(activeTab === 'live' || activeTab === 'history')
+  const filterClusterOptions = useMemo(() => {
+    const hearthNames = new Set(filterHearthClusters?.clusters.map((cluster) => cluster.name) ?? [])
+    const storedNames = activeTab === 'history' ? historyFilterOptions?.clusters : Object.keys(liveJobSummary?.by_cluster ?? {})
+    const names = new Set(storedNames ?? [])
+    if (activeTab === 'live' || !historyFilterOptions?.clusters) {
+      for (const name of hearthNames) names.add(name)
+    }
+    // A saved filter or a historic job can refer to a retired or invalid ID.
+    if (filterCluster) names.add(filterCluster)
+    return [...names].sort((a, b) => a.localeCompare(b)).map((name) => ({
+      value: name,
+      label: name,
+      hint: activeTab === 'history' && filterHearthClusters?.available && !hearthNames.has(name)
+        ? 'Historical value'
+        : undefined,
+    }))
+  }, [activeTab, filterHearthClusters, filterCluster, historyFilterOptions?.clusters, liveJobSummary?.by_cluster])
   const queuedClusterRows = useMemo(() => {
     const countsByCluster = liveJobSummary?.by_cluster || {}
     const countsByKey = new Map(
@@ -2201,8 +2216,12 @@ export default function Testing() {
       .sort((a, b) => b.queued - a.queued || b.active - a.active || a.cluster.localeCompare(b.cluster))
   }, [liveJobSummary?.by_cluster, clustersData?.clusters])
   const filterProjectNames = useMemo(
-    () => (forgeProjects || []).map((p: ForgeProject) => p.name),
-    [forgeProjects]
+    () => [...new Set([
+      ...(forgeProjects || []).map((p: ForgeProject) => p.name),
+      ...(activeTab === 'history' ? historyFilterOptions?.projects || [] : []),
+      ...(filterProject ? [filterProject] : []),
+    ])].sort((a, b) => a.localeCompare(b)),
+    [activeTab, filterProject, forgeProjects, historyFilterOptions?.projects]
   )
 
   // History shows every date by default. Choosing a date applies the existing
@@ -2387,7 +2406,7 @@ export default function Testing() {
           <SearchableSelect
             value={filterCluster}
             onChange={(v) => { setFilterCluster(v); setPage(1) }}
-            options={filterClusterNames}
+            options={filterClusterOptions}
             placeholder="All clusters"
             className="w-44"
           />

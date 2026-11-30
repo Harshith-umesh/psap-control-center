@@ -23,6 +23,7 @@ from app.core.auth import (
 from app.services import fournos_k8s_client as k8s_client
 from app.services import fournos_db_service as db_svc
 from app.services import pipeline_definitions
+from app.services.cpt_run_views import LOCAL_VERSION_OVERRIDE_KEY
 from app.services.failure_details import (
     first_actionable_failure,
     merge_caliper_failure,
@@ -470,8 +471,10 @@ async def _archive_job(job: dict) -> None:
         return
 
     async with _watcher_session() as session, session.begin():
-        existing = await db_svc.get_job_by_name(session, job_name)
         incoming_cpt_metadata = fields.get("cpt_run_metadata")
+        existing = await db_svc.get_job_by_name(
+            session, job_name, for_update=bool(incoming_cpt_metadata)
+        )
         existing_cpt_metadata = (
             existing.cpt_run_metadata
             if existing and existing.cpt_run_id == fields.get("cpt_run_id")
@@ -483,13 +486,13 @@ async def _archive_job(job: dict) -> None:
         # the database. Preserve that value when a later watch event still
         # carries the original submission annotation.
         stored_version = existing_cpt_metadata.get("version_label")
-        if (
-            isinstance(incoming_cpt_metadata, dict)
-            and stored_version
-            and incoming_cpt_metadata.get("version_label") != stored_version
-        ):
+        if isinstance(incoming_cpt_metadata, dict):
             incoming_cpt_metadata = dict(incoming_cpt_metadata)
-            incoming_cpt_metadata["version_label"] = stored_version
+            incoming_cpt_metadata.pop(LOCAL_VERSION_OVERRIDE_KEY, None)
+            if stored_version:
+                incoming_cpt_metadata["version_label"] = stored_version
+            if existing_cpt_metadata.get(LOCAL_VERSION_OVERRIDE_KEY):
+                incoming_cpt_metadata[LOCAL_VERSION_OVERRIDE_KEY] = True
             fields["cpt_run_metadata"] = incoming_cpt_metadata
         schedule_parent = fields.get("triggered_by_schedule")
         parent = None

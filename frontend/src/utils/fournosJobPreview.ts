@@ -14,8 +14,8 @@ const API_VERSION = 'fournos.dev/v1'
 
 export function mergeMatrixConfigOverrides(
   pipelineOverrides: Record<string, unknown>,
-  formOverrides: Record<string, string>,
-): Record<string, string> {
+  formOverrides: Record<string, unknown>,
+): Record<string, unknown> {
   const normalizedPipeline = Object.fromEntries(
     Object.entries(pipelineOverrides).map(([key, value]) => [
       key,
@@ -52,7 +52,7 @@ interface SharedInput {
   pullSha: string
   pullRequest?: PullRequestSelection | null
   args: string[]
-  configOverrides: Record<string, string>
+  configOverrides: Record<string, unknown>
   gpuType?: string
   gpuCount?: number
   /** Cron expression, UTC — mutually exclusive with scheduledStartTime. */
@@ -126,7 +126,7 @@ export function buildMatrixJobPreviews(
   input: SharedInput & {
     models: {
       key: string
-      overrides: Record<string, string>
+      overrides: Record<string, unknown>
       gpuCount?: number | null
       workloads?: string[]
     }[]

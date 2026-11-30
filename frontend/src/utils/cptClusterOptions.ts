@@ -1,4 +1,4 @@
-import type { HearthCluster } from '../types'
+import type { HearthCluster, ProjectUiSchema } from '../types'
 
 export interface ClusterPickerOption {
   id: string
@@ -32,6 +32,17 @@ export function getHearthClusterOptions(clusters: HearthCluster[]): ClusterPicke
       ...(totalGpus ? { gpu_count: String(totalGpus) } : {}),
     }
   })
+}
+
+export function filterRhaiisSingleClusters(
+  options: ClusterPickerOption[],
+  schema: ProjectUiSchema | null | undefined,
+): ClusterPickerOption[] {
+  const names = schema?.defaults?.rhaiis_cluster_names
+  if (!Array.isArray(names) || !names.length) return options
+  return filterCptClusterOptions(
+    options, names.filter((name): name is string => typeof name === 'string'), '',
+  )
 }
 
 /**

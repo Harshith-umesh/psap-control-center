@@ -1,6 +1,7 @@
 import type { Dispatch, ReactNode, SetStateAction } from 'react'
 import ReviewRow, { ReviewSection } from '../ReviewRow'
 import type { UiField, UiMode, UiOption, UiSection } from '../../types'
+import { RHAIIS_WORKLOAD_KEYS, normalizeRhaiisWorkloadOverride } from '../../utils/rhaiisWorkloadOverrides'
 
 export interface ProjectSubmitBasics {
   cluster: string
@@ -33,7 +34,7 @@ interface SubmissionContext {
   modelField?: UiField
   workloadField?: UiField
   derived: ProjectDerivedState
-  overrides: Record<string, string>
+  overrides: Record<string, unknown>
 }
 
 interface RenderContext {
@@ -78,9 +79,9 @@ export interface ProjectSubmitAdapter {
   renderAdditionalConfig(context: Omit<RenderContext, 'field'>): ReactNode
   renderMatrixExtras?(selectedWorkloads: string[]): ReactNode
   applyMatrixWorkloads?(
-    overrides: Record<string, string>,
+    overrides: Record<string, unknown>,
     workloads: string[],
-  ): Record<string, string>
+  ): Record<string, unknown>
   renderReviewBasics(derived: ProjectDerivedState): ReactNode
   renderAdditionalReview(
     values: Record<string, unknown>,
@@ -121,7 +122,7 @@ export function canonicalFournosGpuType(value: string | undefined): string {
 }
 
 function setTensorParallelOverride(
-  overrides: Record<string, string>,
+  overrides: Record<string, unknown>,
   engineValue: unknown,
   tpSize: number,
 ): void {
@@ -327,10 +328,11 @@ const rhaiisSubmitAdapter: ProjectSubmitAdapter = {
 
     const selectedWorkloads = Array.isArray(values.workload) ? values.workload as string[] : []
     if (selectedWorkloads.length > 0) {
-      const workloadKeys = selectedWorkloads.map((item) =>
-        item === '__custom_workload__' ? 'custom' : rawOptionValue(workloadField, item)
-      )
-      overrides['tests.rhaiis.workload_keys'] = stringifyValue(workloadKeys)
+      const workloadKeys = selectedWorkloads.flatMap((item) => {
+        const key = item === '__custom_workload__' ? 'custom' : rawOptionValue(workloadField, item)
+        return Array.isArray(key) ? key : [key]
+      })
+      overrides[RHAIIS_WORKLOAD_KEYS] = workloadKeys
       if (selectedWorkloads.includes('__custom_workload__')) {
         const customData = String(values.custom_workload_data || '').trim()
         const customConcurrencies = String(values.custom_workload_concurrencies || '').trim()
@@ -376,6 +378,7 @@ const rhaiisSubmitAdapter: ProjectSubmitAdapter = {
     }
 
     Object.assign(overrides, parseOverrideLines(String(values.advanced_overrides || '')))
+    normalizeRhaiisWorkloadOverride(overrides)
   },
 
   validate(activeMode, values, derived) {
@@ -528,7 +531,7 @@ const rhaiisSubmitAdapter: ProjectSubmitAdapter = {
   applyMatrixWorkloads(overrides, workloads) {
     return {
       ...overrides,
-      'tests.rhaiis.workload_keys': JSON.stringify(workloads),
+      [RHAIIS_WORKLOAD_KEYS]: workloads,
     }
   },
 

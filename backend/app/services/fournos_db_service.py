@@ -149,11 +149,12 @@ async def add_job_event(
 
 
 async def get_job_by_name(
-    session: AsyncSession, name: str
+    session: AsyncSession, name: str, *, for_update: bool = False
 ) -> Optional[FournosJob]:
-    result = await session.execute(
-        select(FournosJob).where(FournosJob.name == name)
-    )
+    statement = select(FournosJob).where(FournosJob.name == name)
+    if for_update:
+        statement = statement.with_for_update()
+    result = await session.execute(statement)
     return result.scalar_one_or_none()
 
 
@@ -741,6 +742,8 @@ async def get_history_filter_options(
 
     return {
         "identities": identities,
+        "clusters": await distinct_values(FournosJob.cluster),
+        "projects": await distinct_values(FournosJob.project),
         "repositories": repositories,
         "pr_numbers": pr_numbers,
         "source_shas": _normalized_options(sha_values, limit),

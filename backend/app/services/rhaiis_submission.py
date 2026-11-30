@@ -28,6 +28,31 @@ def resolve_build_source(pull_sha: str, use_latest_main: bool) -> str:
     return "main" if use_latest_main else pull_sha
 
 
+WORKLOAD_KEY = "tests.rhaiis.workload_key"
+WORKLOAD_KEYS = "tests.rhaiis.workload_keys"
+
+
+def _workload_list(value: Any) -> list[str]:
+    # Older Control Center versions shipped JSON arrays as strings. Accept
+    # those jobs and scalar presets, but never pass a string through to Forge.
+    if isinstance(value, str):
+        value = value.strip()
+        if value.startswith(("[", '"')):
+            try:
+                value = json.loads(value)
+            except ValueError as exc:
+                raise HTTPException(400, f"{WORKLOAD_KEYS} must be a list of workload names") from exc
+        if isinstance(value, str):
+            value = [value] if value else []
+    if value is None:
+        return []
+    if not isinstance(value, list) or any(
+        not isinstance(item, str) or not item.strip() for item in value
+    ):
+        raise HTTPException(400, f"{WORKLOAD_KEYS} must be a list of workload names")
+    return [item.strip() for item in value]
+
+
 def normalize_overrides(overrides: dict[str, Any]) -> dict[str, Any]:
     """Translate schema-facing RHAIIS keys to Forge's real config keys."""
     normalized = dict(overrides)
@@ -39,19 +64,10 @@ def normalize_overrides(overrides: dict[str, Any]) -> dict[str, Any]:
     # reads compare_version, not a nonexistent compare_versions.enabled key.
     normalized.pop("rhaiis.compare_versions.enabled", None)
 
-    workload_key = normalized.pop("tests.rhaiis.workload_key", None)
-    if workload_key is not None and "tests.rhaiis.workload_keys" not in normalized:
-        try:
-            parsed = (
-                json.loads(workload_key)
-                if isinstance(workload_key, str)
-                else workload_key
-            )
-        except (TypeError, ValueError):
-            parsed = workload_key
-        normalized["tests.rhaiis.workload_keys"] = (
-            json.dumps(parsed) if isinstance(parsed, list) else parsed
-        )
+    if WORKLOAD_KEYS in normalized or WORKLOAD_KEY in normalized:
+        value = normalized.get(WORKLOAD_KEYS, normalized.get(WORKLOAD_KEY))
+        normalized.pop(WORKLOAD_KEY, None)
+        normalized[WORKLOAD_KEYS] = _workload_list(value)
     return normalized
 
 
@@ -60,4 +76,4 @@ def add_matrix_workload_override(
 ) -> None:
     """Set the RHAIIS workload override for one model's matrix cell set."""
     if workloads:
-        overrides["tests.rhaiis.workload_keys"] = json.dumps(workloads)
+        overrides[WORKLOAD_KEYS] = list(workloads)
