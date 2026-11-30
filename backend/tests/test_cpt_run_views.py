@@ -2,6 +2,7 @@ from datetime import datetime, timezone
 from types import SimpleNamespace
 import unittest
 
+from app.services.rhaiis_submission import repair_cpt_clone
 from app.services.cpt_run_views import (
     build_cpt_run_groups,
     build_new_cpt_attempt,
@@ -70,6 +71,52 @@ class CptRunViewsTests(unittest.TestCase):
         self.assertEqual(cells["profile6"]["status"], "Failed")
         self.assertEqual(group["profiles"], ["profile1", "profile4", "profile6"])
         self.assertEqual(group["status"], "Partially failed")
+
+    def test_imported_variant_and_retry_share_a_row_without_merging_other_tp_sizes(self):
+        older = datetime(2026, 10, 1, tzinfo=timezone.utc)
+        newer = datetime(2026, 10, 2, tzinfo=timezone.utc)
+        imported = _job(
+            "imported", "run-old", older, "Failed", ["profile1", "profile6"],
+            model_name="gpt-oss-120b/tp1",
+        )
+        retry = _job(
+            "retry", "run-new", newer, "Succeeded", ["profile6"],
+            model_key="gpt-oss-120b/tp1", model_name="gpt-oss-120b/tp1",
+        )
+        other_tp = _job(
+            "other-tp", "run-new", newer, "Failed", ["profile6"],
+            model_key="gpt-oss-120b/tp2", model_name="gpt-oss-120b/tp2",
+        )
+        group = build_cpt_run_groups([imported, retry, other_tp])[0]
+
+        by_key = {model["model_key"]: model for model in group["models"]}
+        self.assertEqual(set(by_key), {"gpt-oss-120b/tp1", "gpt-oss-120b/tp2"})
+        self.assertEqual(by_key["gpt-oss-120b/tp1"]["cells"]["profile1"]["job_name"], "imported")
+        self.assertEqual(by_key["gpt-oss-120b/tp1"]["cells"]["profile6"]["job_name"], "retry")
+        self.assertEqual(by_key["gpt-oss-120b/tp2"]["cells"]["profile6"]["job_name"], "other-tp")
+        self.assertEqual(group["attempts"][0]["profiles"], ["profile6"])
+        self.assertEqual(group["attempts"][1]["profiles"], ["profile1", "profile6"])
+        self.assertEqual(group["attempts"][1]["jobs"][0]["workloads"], ["profile1", "profile6"])
+
+    def test_retry_of_an_old_control_center_job_repairs_the_launch_payload(self):
+        created = datetime(2026, 10, 1, tzinfo=timezone.utc)
+        source = _job(
+            "source", "run-old", created, "Failed", ["profile1"],
+            model_key="gpt-oss-120b/tp4", model_name="gpt-oss-120b/tp4",
+        )
+        forge = source.fjob_spec["executionEngine"]["forge"]
+        forge["args"][3] = "gpt-oss-120b/tp4"
+        spec = {**source.fjob_spec, "secretRefs": ["existing-secret"]}
+
+        _, metadata = build_new_cpt_attempt(source, spec, "runner", now=created)
+        updated_forge = repair_cpt_clone(spec, forge, metadata)
+
+        self.assertEqual(metadata["model_key"], "gpt-oss-120b/tp4")
+        self.assertEqual(metadata["model_preset"], "gpt-oss-120b")
+        self.assertEqual(updated_forge["args"][3], "gpt-oss-120b")
+        self.assertEqual(updated_forge["configOverrides"]["rhaiis.engines.vllm.args.tensor-parallel-size"], 4)
+        self.assertEqual(spec["secretRefs"], ["existing-secret", "psap-forge-dashboard-s3", "psap-forge-notifications"])
+        self.assertEqual(forge["args"][3], "gpt-oss-120b/tp4")
 
     def test_group_dimensions_keep_engine_versions_separate(self):
         created = datetime(2026, 10, 1, tzinfo=timezone.utc)

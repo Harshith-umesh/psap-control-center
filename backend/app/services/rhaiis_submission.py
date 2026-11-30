@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from typing import Any
 
 from fastapi import HTTPException
@@ -31,6 +32,12 @@ def resolve_build_source(pull_sha: str, use_latest_main: bool) -> str:
 
 WORKLOAD_KEY = "tests.rhaiis.workload_key"
 WORKLOAD_KEYS = "tests.rhaiis.workload_keys"
+CPT_SECRET_REFS = ("psap-forge-dashboard-s3", "psap-forge-notifications")
+_TP_KEYS = {
+    "vllm": "tensor-parallel-size",
+    "sglang": "tp-size",
+    "trtllm": "tp_size",
+}
 
 # These fields were emitted as strings by older submit forms. Restrict
 # compatibility parsing to known typed fields so text overrides stay text.
@@ -147,3 +154,52 @@ def add_matrix_workload_override(
     """Set the RHAIIS workload override for one model's matrix cell set."""
     if workloads:
         overrides[WORKLOAD_KEYS] = list(workloads)
+
+
+def cpt_model_preset(model_key: str) -> str:
+    """Translate a CPT model variant key into its Forge preset."""
+    return model_key.partition("/")[0]
+
+
+def add_cpt_launch_overrides(
+    overrides: dict[str, Any],
+    *,
+    engine: str,
+    accelerator: str,
+    tp: int | None,
+    version_label: str,
+    engine_version: str,
+) -> None:
+    """Apply the selected version and image after merging catalog overrides."""
+    if tp is not None and engine in _TP_KEYS:
+        overrides.setdefault(f"rhaiis.engines.{engine}.args.{_TP_KEYS[engine]}", tp)
+    overrides["rhaiis.accelerator"] = accelerator
+    overrides["rhaiis.engine"] = engine
+    overrides["tests.rhaiis.version"] = version_label
+    overrides[f"rhaiis.engines.{engine}.images.{accelerator}"] = engine_version
+
+
+def repair_cpt_clone(
+    spec: dict[str, Any], forge: dict[str, Any], metadata: dict[str, Any]
+) -> dict[str, Any]:
+    """Upgrade a saved RHAIIS CPT job when rerunning or editing it."""
+    model_key = metadata.get("model_key", "")
+    preset = cpt_model_preset(model_key)
+    overrides = dict(forge.get("configOverrides") or {})
+    tp_suffix = re.search(r"/tp(\d+)$", model_key, re.IGNORECASE)
+    engine = metadata.get("engine")
+    if tp_suffix and engine in _TP_KEYS:
+        overrides.setdefault(f"rhaiis.engines.{engine}.args.{_TP_KEYS[engine]}", int(tp_suffix[1]))
+    updated_forge = {
+        **forge,
+        "configOverrides": overrides,
+        "args": [
+            preset if arg == model_key else arg
+            for arg in forge.get("args", [])
+        ],
+    }
+    spec["executionEngine"] = {**spec["executionEngine"], "forge": updated_forge}
+    refs = spec.get("secretRefs")
+    refs = [ref for ref in refs if isinstance(ref, str)] if isinstance(refs, list) else []
+    spec["secretRefs"] = list(dict.fromkeys([*refs, *CPT_SECRET_REFS]))
+    return updated_forge

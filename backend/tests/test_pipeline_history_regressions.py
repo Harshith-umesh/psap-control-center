@@ -689,7 +689,11 @@ def test_matrix_recurring_submission_preserves_pr_provenance(monkeypatch, use_de
         fournos_api.k8s, "create_fournos_job", create_fournos_job
     )
     schema_models = [
-        SimpleNamespace(key="model-a", label="Model A", overrides={}, tp=None, workloads=["profile1", "profile4"]),
+        SimpleNamespace(
+            key="model-a/tp4", label="Model A",
+            overrides={"tests.rhaiis.version": "catalog", "rhaiis.engines.vllm.images.amd": "catalog"},
+            tp=4, workloads=["profile1", "profile4"],
+        ),
         SimpleNamespace(key="model-b", label="Model B", overrides={}, tp=None, workloads=["profile1"]),
         SimpleNamespace(key="model-legacy", label="Model Legacy", overrides={}, tp=None, workloads=None),
         SimpleNamespace(key="model-no-match", label="Model No Match", overrides={}, tp=None, workloads=["profile2"]),
@@ -718,7 +722,7 @@ def test_matrix_recurring_submission_preserves_pr_provenance(monkeypatch, use_de
         args=["amd", "vllm", "mi355x"],
         models=[
             SubmitMatrixModelInput(
-                key="model-a",
+                key="model-a/tp4",
                 label="Model A",
                 workloads=["profile1", "profile4"],
             ),
@@ -768,15 +772,24 @@ def test_matrix_recurring_submission_preserves_pr_provenance(monkeypatch, use_de
     assert [row["namespace"] for row in persisted] == [body["metadata"]["namespace"] for body in created]
     assert all("priority" not in body["spec"] for body in created)
     assert [
-        body["spec"]["executionEngine"]["forge"]["args"][-2:]
+        body["spec"]["executionEngine"]["forge"]["args"]
         for body in created
     ] == [
-        ["profile1", "profile4"],
-        ["model-b", "profile1"],
-        ["profile4", "profile5"],
+        ["amd", "vllm", "mi355x", "model-a"],
+        ["amd", "vllm", "mi355x", "model-b"],
+        ["amd", "vllm", "mi355x", "model-legacy"],
     ]
+    assert persisted[0]["cpt_run_metadata"]["model_key"] == "model-a/tp4"
+    assert persisted[0]["cpt_run_metadata"]["model_preset"] == "model-a"
+    assert created[0]["spec"]["hardware"]["gpuCount"] == 4
+    assert created[0]["spec"]["executionEngine"]["forge"]["configOverrides"][
+        "rhaiis.engines.vllm.args.tensor-parallel-size"
+    ] == 4
     for body in created:
+        assert body["spec"]["secretRefs"] == ["psap-forge-dashboard-s3", "psap-forge-notifications"]
         overrides = body["spec"]["executionEngine"]["forge"]["configOverrides"]
+        assert overrides["tests.rhaiis.version"] == "RHAIIS-test"
+        assert overrides["rhaiis.engines.vllm.images.amd"] == "vllm:test"
         assert overrides["rhaiis.engines.vllm.args.enable-prefix-caching"] is True
         assert overrides["tests.rhaiis.warmup"] is False
         assert overrides["workloads.custom.max_seconds"] == 45

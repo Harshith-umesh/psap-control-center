@@ -612,21 +612,31 @@ export default function DynamicSubmitForm({
     }
     if (!isMatrix) return toYamlPreview(buildSingleJobPreview(shared))
     if (!selectedPipeline) return ''
+    const matrixOverrides = preserveOverrideTypes
+      ? { ...selectedPipeline.overrides, ...overrides }
+      : shared.configOverrides
     return toYamlPreview(
       buildMatrixJobPreviews({
         ...shared,
-        configOverrides: preserveOverrideTypes
-          ? { ...selectedPipeline.overrides, ...overrides }
-          : shared.configOverrides,
+        configOverrides: matrixOverrides,
+        secretRefs: isRhaiisCpt ? projectAdapter?.matrixSecretRefs : undefined,
         models: activeMatrixRows.map(({ model, workloads }) => {
           const modelOverrides = preserveOverrideTypes ? (model.overrides || {}) : stringifyOverrides(model.overrides || {})
+          const overridesWithWorkloads = projectAdapter?.applyMatrixWorkloads
+            ? projectAdapter.applyMatrixWorkloads(modelOverrides, workloads)
+            : modelOverrides
+          const launch = isRhaiisCpt
+            ? projectAdapter?.buildMatrixLaunchPreview?.(model, basics.cluster, values, {
+                ...matrixOverrides,
+                ...overridesWithWorkloads,
+              })
+            : undefined
           return {
             key: model.key,
-            overrides: projectAdapter?.applyMatrixWorkloads
-              ? projectAdapter.applyMatrixWorkloads(modelOverrides, workloads)
-              : modelOverrides,
-            gpuCount: model?.tp ?? derived.gpuCount,
+            overrides: overridesWithWorkloads,
+            gpuCount: model.tp ?? derived.gpuCount,
             workloads,
+            ...launch,
           }
         }),
         workloads: selectedWorkloads,

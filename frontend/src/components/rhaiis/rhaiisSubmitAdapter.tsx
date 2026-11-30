@@ -1,6 +1,6 @@
 import type { Dispatch, ReactNode, SetStateAction } from 'react'
 import ReviewRow, { ReviewSection } from '../ReviewRow'
-import type { UiField, UiMode, UiOption, UiSection } from '../../types'
+import type { UiField, UiMode, UiOption, UiPipelineModel, UiSection } from '../../types'
 import { RHAIIS_WORKLOAD_KEYS, normalizeRhaiisOverrides, parseRhaiisOverrideLines } from '../../utils/rhaiisOverrides'
 
 export interface ProjectSubmitBasics {
@@ -79,6 +79,13 @@ export interface ProjectSubmitAdapter {
   ): ReactNode
   renderAdditionalConfig(context: Omit<RenderContext, 'field'>): ReactNode
   renderMatrixExtras?(selectedWorkloads: string[]): ReactNode
+  matrixSecretRefs?: string[]
+  buildMatrixLaunchPreview?(
+    model: UiPipelineModel,
+    cluster: string,
+    values: Record<string, unknown>,
+    overrides: Record<string, unknown>,
+  ): { forgeArgs: string[]; overrides: Record<string, unknown> }
   applyMatrixWorkloads?(
     overrides: Record<string, unknown>,
     workloads: string[],
@@ -510,6 +517,31 @@ const rhaiisSubmitAdapter: ProjectSubmitAdapter = {
     return (
       renderProfile5RunNote("Its benchmark follows the pipeline's benchmark setting.")
     )
+  },
+
+  matrixSecretRefs: ['psap-forge-dashboard-s3', 'psap-forge-notifications'],
+
+  buildMatrixLaunchPreview(model, cluster, values, overrides) {
+    const engine = String(values.engine || '').trim()
+    const accelerator = String(values.accelerator || '').trim()
+    const result = { ...overrides }
+    if (model.tp != null) {
+      const tpOverride: Record<string, unknown> = {}
+      setTensorParallelOverride(tpOverride, engine, model.tp)
+      for (const [key, tp] of Object.entries(tpOverride)) {
+        if (!(key in result)) result[key] = tp
+      }
+    }
+    if (engine && accelerator) {
+      result['rhaiis.accelerator'] = accelerator
+      result['rhaiis.engine'] = engine
+      result[`rhaiis.engines.${engine}.images.${accelerator}`] = String(values.engine_version || '').trim()
+    }
+    result['tests.rhaiis.version'] = String(values.version || '').trim()
+    return {
+      forgeArgs: [accelerator, engine, cluster, model.key.split('/', 1)[0]].filter(Boolean),
+      overrides: result,
+    }
   },
 
   applyMatrixWorkloads(overrides, workloads) {
