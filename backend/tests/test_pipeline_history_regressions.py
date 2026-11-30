@@ -13,6 +13,7 @@ from app.services import fournos_watcher as watcher
 from app.services.source_provenance import extract_source_request_fields
 from app.api import fournos as fournos_api
 from app.core import database as database_core
+from app.core.config import Settings
 from app.services import fournos_db_service as db_service
 from app.services import project_ui_schema
 from app.schemas.fournos import (
@@ -563,7 +564,16 @@ def test_watcher_archives_cpt_identity_from_fournos_dashboard_annotations():
     assert fields["cpt_run_metadata"]["forge_source"] == "abc123"
 
 
-def test_submission_persists_pr_provenance_before_kubernetes_create(monkeypatch):
+@pytest.fixture
+def use_default_job_ttl(monkeypatch):
+    monkeypatch.delenv("FOURNOS_DEFAULT_JOB_TTL", raising=False)
+    monkeypatch.setattr(
+        fournos_api.settings, "FOURNOS_DEFAULT_JOB_TTL",
+        Settings(_env_file=None).FOURNOS_DEFAULT_JOB_TTL,
+    )
+
+
+def test_submission_persists_pr_provenance_before_kubernetes_create(monkeypatch, use_default_job_ttl):
     sha = "c" * 40
     repository = "openshift-psap/forge"
     events = []
@@ -636,10 +646,11 @@ def test_submission_persists_pr_provenance_before_kubernetes_create(monkeypatch)
     assert persisted["source_resolved_sha"] == sha
     assert created_body["spec"]["env"]["PULL_PULL_SHA"] == sha
     assert created_body["spec"]["priority"] == "nightly"
+    assert created_body["spec"]["ttl"] == "12h"
     assert persisted["fjob_spec"]["env"] == created_body["spec"]["env"]
 
 
-def test_matrix_recurring_submission_preserves_pr_provenance(monkeypatch):
+def test_matrix_recurring_submission_preserves_pr_provenance(monkeypatch, use_default_job_ttl):
     sha = "e" * 40
     repository = "openshift-psap/forge"
     persisted = []
@@ -753,6 +764,7 @@ def test_matrix_recurring_submission_preserves_pr_provenance(monkeypatch):
 
     assert response["status"] == "ok"
     assert len(created) == len(persisted) == 3
+    assert all(body["spec"]["ttl"] == "12h" for body in created)
     assert [row["namespace"] for row in persisted] == [body["metadata"]["namespace"] for body in created]
     assert all("priority" not in body["spec"] for body in created)
     assert [

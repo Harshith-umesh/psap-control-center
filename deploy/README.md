@@ -93,9 +93,10 @@ podman push quay.io/${QUAY_ORG}/psap-control-center-frontend:latest
 Set any `VITE_*_URL` sidebar destinations in the build environment before
 running `npm run build`. Unset destinations are hidden from the sidebar. These
 values are baked into the static frontend image; each environment needs a build
-with its own configured URLs. `FOURNOS_DEFAULT_JOB_TTL` is optional and unset
-by default so the Fournos operator applies its own retention policy. Job
-priority defaults to `manual` for both single jobs and CPT submissions.
+with its own configured URLs. `FOURNOS_DEFAULT_JOB_TTL` defaults to `12h`
+after completion for single jobs and each job in a CPT batch. An empty
+value delegates retention to the Fournos operator. Job priority defaults
+to `manual` for both single jobs and CPT submissions.
 
 ### 3. Create the namespace
 
