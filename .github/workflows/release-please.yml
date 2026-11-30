@@ -2,48 +2,96 @@ name: Release Please
 
 "on":
   push:
-    branches: [main]
+    branches: [development, main]
   workflow_dispatch:
 
-permissions:
-  contents: write
-  issues: write
-  pull-requests: write
+permissions: {}
 
 concurrency:
-  group: release-please-main
+  group: release-please-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
-  release:
+  prepare:
+    if: github.ref == 'refs/heads/development'
     runs-on: ubuntu-latest
-    outputs:
-      release_created: ${{ steps.release.outputs.release_created }}
-      version: ${{ steps.release.outputs.version }}
-      major: ${{ steps.release.outputs.major }}
-      minor: ${{ steps.release.outputs.minor }}
-      sha: ${{ steps.release.outputs.sha }}
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
     steps:
-      - name: Create or update release PR
-        id: release
+      - name: Prepare version and changelog on development
         uses: googleapis/release-please-action@v4
         with:
           token: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
-          target-branch: main
+          target-branch: development
+          skip-github-release: true
+
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      published: ${{ steps.version.outputs.published }}
+      version: ${{ steps.version.outputs.version }}
+      major: ${{ steps.version.outputs.major }}
+      series: ${{ steps.version.outputs.series }}
+      tag: ${{ steps.version.outputs.tag }}
+      sha: ${{ steps.version.outputs.source_sha }}
+      promotion: ${{ steps.version.outputs.promotion }}
+      pr: ${{ steps.candidate.outputs.pr }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Identify the promoted version
+        id: version
+        run: bash .github/scripts/promoted-release.sh
+      - name: Match the merged development release PR
+        id: candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+          TAG: ${{ steps.version.outputs.tag }}
+          SHA: ${{ steps.version.outputs.source_sha }}
+          PUBLISHED: ${{ steps.version.outputs.published }}
+        run: |
+          set -euo pipefail
+          if [[ $PUBLISHED == true ]]; then
+            gh release view "$TAG" --json tagName --jq .tagName
+          fi
+          branch=release-please--branches--development--components--psap-control-center
+          # Select only a reviewed release PR whose version and merge are in the promoted history.
+          gh api --paginate "repos/$GITHUB_REPOSITORY/pulls?state=closed&base=development&head=$GITHUB_REPOSITORY_OWNER:$branch&per_page=100" \
+            --jq '.[] | select(.merged_at and .head.repo.id == .base.repo.id) | select(any(.labels[]; .name == "autorelease: pending")) | [.number, .merge_commit_sha] | @tsv' > "$RUNNER_TEMP/pending.tsv"
+          while read -r number commit; do
+            if git merge-base --is-ancestor "$commit" "$SHA" && \
+              [[ $(git show "$commit:.release-please-manifest.json" | jq -er '.["."]') == "$VERSION" ]]; then
+              echo "pr=$number" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          done < "$RUNNER_TEMP/pending.tsv"
+          if [[ $PUBLISHED == false ]]; then
+            echo "::error::No merged development release PR matches $TAG at the promoted revision."
+            exit 1
+          fi
 
   publish-release-images:
     needs: release
-    if: needs.release.outputs.release_created == 'true'
+    if: needs.release.outputs.published == 'false'
     runs-on: ubuntu-latest
     permissions:
       contents: read
     steps:
-      - name: Checkout released revision
+      - name: Checkout the production merge
         uses: actions/checkout@v4
         with:
-          ref: ${{ needs.release.outputs.sha }}
+          ref: ${{ needs.release.outputs.promotion }}
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -54,6 +102,12 @@ jobs:
 
       - name: Build frontend
         working-directory: frontend
+        env:
+          VITE_PERFORMANCE_DASHBOARD_PRODUCTION_URL: ${{ vars.VITE_PERFORMANCE_DASHBOARD_PRODUCTION_URL }}
+          VITE_PERFORMANCE_DASHBOARD_STAGING_URL: ${{ vars.VITE_PERFORMANCE_DASHBOARD_STAGING_URL }}
+          VITE_PSAP_REPORT_HUB_URL: ${{ vars.VITE_PSAP_REPORT_HUB_URL }}
+          VITE_CONFIGIQ_URL: ${{ vars.VITE_CONFIGIQ_URL }}
+          VITE_SERVIT_STUDIO_URL: ${{ vars.VITE_SERVIT_STUDIO_URL }}
         run: npm ci && npm test && npm run build
 
       - name: Log in to Quay.io
@@ -71,7 +125,7 @@ jobs:
           platforms: linux/amd64
           tags: |
             quay.io/redhat-performance/psap-control-center-backend:v${{ needs.release.outputs.version }}
-            quay.io/redhat-performance/psap-control-center-backend:v${{ needs.release.outputs.major }}.${{ needs.release.outputs.minor }}
+            quay.io/redhat-performance/psap-control-center-backend:v${{ needs.release.outputs.series }}
             quay.io/redhat-performance/psap-control-center-backend:v${{ needs.release.outputs.major }}
 
       - name: Create frontend Dockerfile
@@ -93,5 +147,46 @@ jobs:
           platforms: linux/amd64
           tags: |
             quay.io/redhat-performance/psap-control-center-frontend:v${{ needs.release.outputs.version }}
-            quay.io/redhat-performance/psap-control-center-frontend:v${{ needs.release.outputs.major }}.${{ needs.release.outputs.minor }}
+            quay.io/redhat-performance/psap-control-center-frontend:v${{ needs.release.outputs.series }}
             quay.io/redhat-performance/psap-control-center-frontend:v${{ needs.release.outputs.major }}
+
+  finalize:
+    needs: [release, publish-release-images]
+    if: >-
+      always() && needs.release.result == 'success' && needs.release.outputs.pr != '' &&
+      (needs.publish-release-images.result == 'success' || needs.release.outputs.published == 'true')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.release.outputs.tag }}
+      VERSION: ${{ needs.release.outputs.version }}
+      SHA: ${{ needs.release.outputs.sha }}
+      PR: ${{ needs.release.outputs.pr }}
+    steps:
+      - uses: actions/checkout@v4
+        if: needs.release.outputs.published == 'false'
+        with:
+          ref: ${{ needs.release.outputs.promotion }}
+          sparse-checkout: CHANGELOG.md
+          sparse-checkout-cone-mode: false
+      - name: Publish the reviewed release notes after both images succeed
+        if: needs.release.outputs.published == 'false'
+        run: |
+          awk -v version="$VERSION" '
+            /^## / { if (found) exit; found = index($0, "## [" version "]") == 1 }
+            found { print }
+          ' CHANGELOG.md > "$RUNNER_TEMP/release-notes.md"
+          test -s "$RUNNER_TEMP/release-notes.md"
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$SHA" \
+            --title "psap-control-center v$VERSION" --notes-file "$RUNNER_TEMP/release-notes.md"
+      - name: Mark the development release PR as published
+        run: |
+          gh api --silent --method POST "repos/$GITHUB_REPOSITORY/issues/$PR/labels" -f 'labels[]=autorelease: tagged'
+          gh api --silent --method DELETE "repos/$GITHUB_REPOSITORY/issues/$PR/labels/autorelease%3A%20pending"
+      - name: Check development for the next candidate
+        run: gh workflow run release-please.yml --repo "$GITHUB_REPOSITORY" --ref development
