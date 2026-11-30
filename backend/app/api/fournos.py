@@ -2711,20 +2711,24 @@ async def submit_matrix(req: SubmitMatrixRequest, user=Depends(require_auth)):
         "started_at": run_started_at,
     }
     submitted_models = {model.key: model for model in req.models}
-    cpt_tracking_persisted = False
-    for (model_item, model_workloads), job_name in zip(selected_models, job_names):
-        args = list(req.args) + [model_item.key] + model_workloads
-
+    # Validate all overrides before persisting any rows or launching a model.
+    prepared_overrides = []
+    for model_item, model_workloads in selected_models:
         job_overrides: dict[str, Any] = dict(selected_pipeline.overrides)
         job_overrides.update(req.config_overrides)
         job_overrides.update(model_item.overrides)
         project_adapters.add_matrix_workload_override(
             req.project, job_overrides, model_workloads
         )
-        job_overrides = project_adapters.normalize_overrides(
-            req.project, job_overrides
+        prepared_overrides.append(
+            project_adapters.normalize_overrides(req.project, job_overrides)
         )
 
+    cpt_tracking_persisted = False
+    for (model_item, model_workloads), job_name, job_overrides in zip(
+        selected_models, job_names, prepared_overrides
+    ):
+        args = list(req.args) + [model_item.key] + model_workloads
         display_name = "{}-{}-{}".format(req.project, model_item.key, matrix_cluster)
         env = dict(source_env)
         cpt_run_metadata = {

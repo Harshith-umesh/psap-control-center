@@ -1,7 +1,7 @@
 import type { Dispatch, ReactNode, SetStateAction } from 'react'
 import ReviewRow, { ReviewSection } from '../ReviewRow'
 import type { UiField, UiMode, UiOption, UiSection } from '../../types'
-import { RHAIIS_WORKLOAD_KEYS, normalizeRhaiisWorkloadOverride } from '../../utils/rhaiisWorkloadOverrides'
+import { RHAIIS_WORKLOAD_KEYS, normalizeRhaiisOverrides, parseRhaiisOverrideLines } from '../../utils/rhaiisOverrides'
 
 export interface ProjectSubmitBasics {
   cluster: string
@@ -48,6 +48,7 @@ interface RenderContext {
 export interface ProjectSubmitAdapter {
   requiresBuildSource: boolean
   buildSourceLabel: string
+  preserveOverrideTypes?: boolean
   getInitialValues(mode: UiMode): Record<string, unknown>
   getDerivedState(
     basics: ProjectSubmitBasics,
@@ -132,7 +133,7 @@ function setTensorParallelOverride(
     sglang: 'rhaiis.engines.sglang.args.tp-size',
     trtllm: 'rhaiis.engines.trtllm.args.tp_size',
   }
-  overrides[paths[engine] || paths.vllm] = stringifyValue(tpSize)
+  overrides[paths[engine] || paths.vllm] = tpSize
 }
 
 function orderRhaiisFieldOptions(field: UiField, options: UiOption[]): UiOption[] {
@@ -152,12 +153,6 @@ function orderRhaiisFieldOptions(field: UiField, options: UiOption[]): UiOption[
     )
 
   return [...(pinned ? [pinned] : []), ...remaining, ...(custom ? [custom] : [])]
-}
-
-function stringifyValue(value: unknown): string {
-  if (Array.isArray(value)) return JSON.stringify(value)
-  if (typeof value === 'boolean') return value ? 'true' : 'false'
-  return value == null ? '' : String(value)
 }
 
 const RHAIIS_OVERRIDE_EXAMPLES = `# Engine / vLLM args
@@ -210,15 +205,6 @@ function modelTpSize(field: UiField | undefined, value: unknown): number | null 
   return Number.isFinite(parsed) && parsed > 0 ? parsed : null
 }
 
-function parseOverrideLines(raw: string): Record<string, string> {
-  const overrides: Record<string, string> = {}
-  raw.split('\n').forEach((line) => {
-    const index = line.indexOf(':')
-    if (index > 0) overrides[line.slice(0, index).trim()] = line.slice(index + 1).trim()
-  })
-  return overrides
-}
-
 function workloadSelectionIncludesProfile5(field: UiField, selected: unknown): boolean {
   if (!Array.isArray(selected)) return false
   return selected.some((value) => {
@@ -236,6 +222,7 @@ function renderProfile5RunNote(benchmarkDescription: string): ReactNode {
 }
 
 const rhaiisSubmitAdapter: ProjectSubmitAdapter = {
+  preserveOverrideTypes: true,
   requiresBuildSource: true,
   buildSourceLabel: 'Build source',
 
@@ -320,10 +307,8 @@ const rhaiisSubmitAdapter: ProjectSubmitAdapter = {
       if (customId) overrides['models.custom.hf_model_id'] = customId
       setTensorParallelOverride(overrides, values.engine, derived.tpSize)
     } else if (selectedModel) {
-      overrides['tests.rhaiis.model_key'] = stringifyValue(rawOptionValue(modelField, selectedModel))
-      if (Number(values.tp_size) && Number(values.tp_size) !== derived.selectedModelTp) {
-        setTensorParallelOverride(overrides, values.engine, derived.tpSize)
-      }
+      overrides['tests.rhaiis.model_key'] = String(rawOptionValue(modelField, selectedModel) ?? '')
+      setTensorParallelOverride(overrides, values.engine, derived.tpSize)
     }
 
     const selectedWorkloads = Array.isArray(values.workload) ? values.workload as string[] : []
@@ -338,15 +323,14 @@ const rhaiisSubmitAdapter: ProjectSubmitAdapter = {
         const customConcurrencies = String(values.custom_workload_concurrencies || '').trim()
         if (customData) overrides['workloads.custom.data'] = customData
         if (customConcurrencies) {
-          overrides['workloads.custom.rates'] = stringifyValue(
-            customConcurrencies.split(',').map((item) => Number(item.trim()) || 0)
-          )
+          overrides['workloads.custom.rates'] = customConcurrencies.split(',')
+            .map((item) => Number(item.trim()) || 0)
         }
         if (values.custom_workload_max_seconds !== '' && values.custom_workload_max_seconds != null) {
-          overrides['workloads.custom.max_seconds'] = stringifyValue(Number(values.custom_workload_max_seconds) || 450)
+          overrides['workloads.custom.max_seconds'] = Number(values.custom_workload_max_seconds) || 450
         }
         if (values.custom_workload_samples !== '' && values.custom_workload_samples != null) {
-          overrides['workloads.custom.samples'] = stringifyValue(Number(values.custom_workload_samples))
+          overrides['workloads.custom.samples'] = Number(values.custom_workload_samples)
         }
       }
     }
@@ -367,18 +351,18 @@ const rhaiisSubmitAdapter: ProjectSubmitAdapter = {
       delete overrides['rhaiis.engines.trtllm.trtllm_config.kv_cache_config.enable_block_reuse']
       const prefixCaching = values.prefix_caching === true
       if (engine === 'sglang') {
-        overrides['rhaiis.engines.sglang.args.disable-radix-cache'] = stringifyValue(!prefixCaching)
+        overrides['rhaiis.engines.sglang.args.disable-radix-cache'] = !prefixCaching
       } else if (engine === 'trtllm') {
-        overrides['rhaiis.engines.trtllm.trtllm_config.kv_cache_config.enable_block_reuse'] = stringifyValue(prefixCaching)
+        overrides['rhaiis.engines.trtllm.trtllm_config.kv_cache_config.enable_block_reuse'] = prefixCaching
       } else {
         overrides[prefixCaching
           ? 'rhaiis.engines.vllm.args.enable-prefix-caching'
-          : 'rhaiis.engines.vllm.args.no-enable-prefix-caching'] = 'true'
+          : 'rhaiis.engines.vllm.args.no-enable-prefix-caching'] = true
       }
     }
 
-    Object.assign(overrides, parseOverrideLines(String(values.advanced_overrides || '')))
-    normalizeRhaiisWorkloadOverride(overrides)
+    Object.assign(overrides, parseRhaiisOverrideLines(String(values.advanced_overrides || '')))
+    normalizeRhaiisOverrides(overrides)
   },
 
   validate(activeMode, values, derived) {

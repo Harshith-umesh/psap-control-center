@@ -5,7 +5,7 @@ import { getDisplayName } from '../stores/authStore'
 import type { UiField } from '../types'
 import { filterRhaiisSingleClusters, getHearthClusterOptions, normalizeClusterName } from '../utils/cptClusterOptions'
 import { toYamlPreview } from '../utils/fournosJobPreview'
-import { normalizeRhaiisWorkloadOverride } from '../utils/rhaiisWorkloadOverrides'
+import { normalizeRhaiisOverrides } from '../utils/rhaiisOverrides'
 import ClusterCombobox from './ClusterCombobox'
 import YamlPreview from './YamlPreview'
 import { FournosPriorityOptions } from './FournosPriorityOptions'
@@ -86,7 +86,7 @@ export default function EditFournosJobForm({
   const [args, setArgs] = useState(sourceArgs)
   const [overrides, setOverrides] = useState(() => {
     const originalOverrides = { ...asObject(forge.configOverrides) }
-    if (project === 'rhaiis') normalizeRhaiisWorkloadOverride(originalOverrides)
+    if (project === 'rhaiis') normalizeRhaiisOverrides(originalOverrides)
     return overrideFields(originalOverrides)
   })
   const [nextOverrideId, setNextOverrideId] = useState(overrides.length)
@@ -156,7 +156,7 @@ export default function EditFournosJobForm({
 
     const nextArgs = args.map((arg, index) => index === clusterArgIndex ? spec.cluster : arg)
     const configOverrides = buildOverrides(overrides)
-    if (project === 'rhaiis') normalizeRhaiisWorkloadOverride(configOverrides)
+    if (project === 'rhaiis') normalizeRhaiisOverrides(configOverrides)
     spec.executionEngine = {
       ...engine,
       forge: {

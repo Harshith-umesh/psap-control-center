@@ -121,7 +121,15 @@ it('uses Hearth IDs for single RHAIIS submissions instead of registered display 
         key: 'workload', label: 'Workload Profiles', type: 'multiselect', required: true,
         maps_to: 'tests.rhaiis.workload_key',
         options: [{ value: 'ci-quick', label: 'ci-quick', overrides: {} }],
-      }] }],
+      }] }, { id: 'run', label: 'Run Settings', fields: [
+        { key: 'engine', label: 'Engine', type: 'radio', default: 'vllm', maps_to: 'rhaiis.engine',
+          options: [{ value: 'vllm', label: 'vLLM', overrides: {} }] },
+        { key: 'warmup', label: 'Warmup', type: 'boolean', default: true, placeholder: 'Warmup enabled',
+          maps_to: 'tests.rhaiis.warmup', options: [] },
+        { key: 'benchmark', label: 'Benchmark', type: 'boolean', default: true,
+          maps_to: 'tests.rhaiis.run_benchmark', options: [] },
+        { key: 'prefix_caching', label: 'Prefix Caching', type: 'boolean', default: true, options: [] },
+      ] }],
     }] },
   })
   vi.spyOn(fournosApi, 'getClusterOverview').mockImplementation(async cluster => ({
@@ -148,15 +156,22 @@ it('uses Hearth IDs for single RHAIIS submissions instead of registered display 
   fireEvent.click(screen.getByRole('button', { name: /hera/ }))
   expect(cluster).toHaveValue('hera')
   fireEvent.click(screen.getByRole('checkbox', { name: 'ci-quick' }))
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Warmup enabled' }))
   await waitFor(() => expect(submitButton).toBeEnabled())
   fireEvent.click(screen.getByRole('button', { name: 'FournosJob YAML Preview' }))
   const preview = load(screen.getByText(/tests\.rhaiis\.workload_keys:/).textContent || '')
+  const expectedOverrides = expect.objectContaining({
+    'tests.rhaiis.workload_keys': ['ci-quick'],
+    'tests.rhaiis.warmup': false,
+    'tests.rhaiis.run_benchmark': true,
+    'rhaiis.engines.vllm.args.enable-prefix-caching': true,
+  })
   expect(preview).toHaveProperty(
-    ['spec', 'executionEngine', 'forge', 'configOverrides', 'tests.rhaiis.workload_keys'], ['ci-quick'],
+    ['spec', 'executionEngine', 'forge', 'configOverrides'], expectedOverrides,
   )
   fireEvent.click(submitButton)
   await waitFor(() => expect(submit).toHaveBeenCalledWith(expect.objectContaining({
     cluster: 'hera',
-    config_overrides: expect.objectContaining({ 'tests.rhaiis.workload_keys': ['ci-quick'] }),
+    config_overrides: expectedOverrides,
   })))
 })
