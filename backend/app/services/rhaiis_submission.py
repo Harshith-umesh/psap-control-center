@@ -8,6 +8,7 @@ shapes expected by the RHAIIS orchestration code.
 from __future__ import annotations
 
 import json
+import math
 from typing import Any
 
 from fastapi import HTTPException
@@ -30,6 +31,74 @@ def resolve_build_source(pull_sha: str, use_latest_main: bool) -> str:
 
 WORKLOAD_KEY = "tests.rhaiis.workload_key"
 WORKLOAD_KEYS = "tests.rhaiis.workload_keys"
+
+# These fields were emitted as strings by older submit forms. Restrict
+# compatibility parsing to known typed fields so text overrides stay text.
+_BOOLEAN_OVERRIDES = (
+    "tests.rhaiis.warmup",
+    "tests.rhaiis.run_benchmark",
+    "tests.rhaiis.slack_notify_always",
+    "rhaiis.profiler.enabled",
+    "rhaiis.agent_analysis.enabled",
+    "caliper.postprocess.csv_dashboard.enabled",
+    "rhaiis.engines.vllm.args.enable-prefix-caching",
+    "rhaiis.engines.vllm.args.no-enable-prefix-caching",
+    "rhaiis.engines.vllm.args.enable-auto-tool-choice",
+    "rhaiis.engines.vllm.args.enable-expert-parallel",
+    "rhaiis.engines.vllm.args.language-model-only",
+    "rhaiis.engines.vllm.args.no-enable-flashinfer-autotune",
+    "rhaiis.engines.vllm.args.no-enable-log-requests",
+    "rhaiis.engines.vllm.args.trust-remote-code",
+    "rhaiis.engines.sglang.args.disable-radix-cache",
+    "rhaiis.engines.trtllm.trtllm_config.kv_cache_config.enable_block_reuse",
+)
+_NUMBER_OVERRIDES = (
+    "rhaiis.engines.vllm.args.tensor-parallel-size",
+    "rhaiis.engines.sglang.args.tp-size",
+    "rhaiis.engines.trtllm.args.tp_size",
+    "workloads.custom.max_seconds",
+    "workloads.custom.samples",
+    "rhaiis.profiler.max_seconds",
+)
+
+
+def _typed_number(key: str, value: Any) -> int | float:
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError as exc:
+            raise HTTPException(400, f"{key} must be a number") from exc
+    if type(value) is int or (type(value) is float and math.isfinite(value)):
+        return value
+    raise HTTPException(400, f"{key} must be a number")
+
+
+def _normalize_typed_overrides(overrides: dict[str, Any]) -> None:
+    for key in _BOOLEAN_OVERRIDES:
+        if key not in overrides:
+            continue
+        value = overrides[key]
+        if isinstance(value, str):
+            value = {"true": True, "false": False}.get(value.strip().casefold())
+        if not isinstance(value, bool):
+            raise HTTPException(400, f"{key} must be true or false")
+        overrides[key] = value
+
+    for key in _NUMBER_OVERRIDES:
+        if key in overrides:
+            overrides[key] = _typed_number(key, overrides[key])
+
+    key = "workloads.custom.rates"
+    if key in overrides:
+        rates = overrides[key]
+        if isinstance(rates, str):
+            try:
+                rates = json.loads(rates)
+            except ValueError as exc:
+                raise HTTPException(400, f"{key} must be a list of numbers") from exc
+        if not isinstance(rates, list):
+            raise HTTPException(400, f"{key} must be a list of numbers")
+        overrides[key] = [_typed_number(key, rate) for rate in rates]
 
 
 def _workload_list(value: Any) -> list[str]:
@@ -68,6 +137,7 @@ def normalize_overrides(overrides: dict[str, Any]) -> dict[str, Any]:
         value = normalized.get(WORKLOAD_KEYS, normalized.get(WORKLOAD_KEY))
         normalized.pop(WORKLOAD_KEY, None)
         normalized[WORKLOAD_KEYS] = _workload_list(value)
+    _normalize_typed_overrides(normalized)
     return normalized
 
 
