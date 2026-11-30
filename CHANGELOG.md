@@ -1,5 +1,20 @@
 # Changelog
 
+## [1.9.0](https://github.com/openshift-psap/psap-control-center/compare/psap-control-center-v1.8.0...psap-control-center-v1.9.0) (2026-11-30)
+
+
+### Features
+
+* **testing:** browse MLflow artifacts from job details ([b6bb7ec](https://github.com/openshift-psap/psap-control-center/commit/b6bb7ec23066e67ef1f7e56c0c8bf499414f74d3))
+* **testing:** browse MLflow artifacts on job details ([b029126](https://github.com/openshift-psap/psap-control-center/commit/b029126e8ab65c5445f9ab1fcb0cdcfd8a4e2d3a))
+* **testing:** inspect MLflow files inline in job history ([98198a8](https://github.com/openshift-psap/psap-control-center/commit/98198a8938490e70d82769ecfe1d9dd5e5af6647))
+* **testing:** let all job viewers explore MLflow artifacts ([3d7c903](https://github.com/openshift-psap/psap-control-center/commit/3d7c903acf772d65a5d71be3a95b1a94ac8839d4))
+
+
+### Bug Fixes
+
+* **testing:** link oversized previews to the selected MLflow file ([eae4f4e](https://github.com/openshift-psap/psap-control-center/commit/eae4f4ed21ab0f91ad2b4c776a704af45da77d30))
+
 ## [1.8.0](https://github.com/openshift-psap/psap-control-center/compare/psap-control-center-v1.7.1...psap-control-center-v1.8.0) (2026-11-20)
 
 
