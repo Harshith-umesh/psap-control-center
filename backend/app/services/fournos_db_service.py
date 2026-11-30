@@ -20,7 +20,8 @@ from app.models.fournos_job import (
     FournosJobWorkItem,
     FournosRunGroup,
 )
-from app.services.cpt_run_views import cpt_group_id as get_cpt_group_id
+from app.services.cpt_run_versions import lock_versions
+from app.services.cpt_run_views import LOCAL_VERSION_OVERRIDE_KEY, cpt_group_id as get_cpt_group_id
 
 logger = logging.getLogger(__name__)
 
@@ -116,7 +117,16 @@ def _text_search_expression(columns, query: str, *, postgres: bool):
 
 async def upsert_job(session: AsyncSession, **kwargs: Any) -> FournosJob:
     metadata = kwargs.get("cpt_run_metadata")
-    if kwargs.get("cpt_run_id") and isinstance(metadata, dict):
+    run_id = kwargs.get("cpt_run_id")
+    if run_id and isinstance(metadata, dict):
+        # Apply the run version at write time for both watcher events and new matrix children.
+        states = await lock_versions(session, {run_id})
+        state = states[run_id]
+        if state.local_label or state.source_label:
+            metadata = {**metadata, "version_label": state.local_label or state.source_label}
+            if state.local_label:
+                metadata[LOCAL_VERSION_OVERRIDE_KEY] = True
+            kwargs["cpt_run_metadata"] = metadata
         kwargs["cpt_group_id"] = get_cpt_group_id(metadata)
     if "id" not in kwargs:
         kwargs["id"] = str(uuid4())
@@ -149,11 +159,9 @@ async def add_job_event(
 
 
 async def get_job_by_name(
-    session: AsyncSession, name: str, *, for_update: bool = False
+    session: AsyncSession, name: str
 ) -> Optional[FournosJob]:
     statement = select(FournosJob).where(FournosJob.name == name)
-    if for_update:
-        statement = statement.with_for_update()
     result = await session.execute(statement)
     return result.scalar_one_or_none()
 

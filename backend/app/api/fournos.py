@@ -87,10 +87,10 @@ from app.services.job_name_search import compile_job_name_pattern
 from app.services import rhaiis_inference_logs
 from app.services import fournos_k8s_client as k8s
 from app.services.hearth_service import get_hearth_service
-from app.services import pipeline_definitions
+from app.services import cpt_run_versions, pipeline_definitions
 from app.services import project_adapters
 from app.services import project_ui_schema, recurring_schedule
-from app.services.source_provenance import extract_source_request_fields
+from app.services.source_provenance import clear_changed_build_snapshot, extract_source_request_fields
 from app.services.failure_details import (
     first_actionable_failure,
     select_failure_summary,
@@ -1777,6 +1777,11 @@ async def edit_and_submit_job(
         forge.get("configOverrides", {}), dict
     ):
         raise HTTPException(400, "Forge args and configOverrides must be valid lists/objects")
+    env = spec.get("env")
+    if env is not None and (
+        not isinstance(env, dict) or any(not isinstance(value, str) for value in env.values())
+    ):
+        raise HTTPException(400, "Environment variables must be an object with string values")
 
     source_db_job = None
     async with AsyncSessionLocal() as session:
@@ -1792,6 +1797,11 @@ async def edit_and_submit_job(
     if source_db_job is None and source_live_job is None:
         raise HTTPException(404, "Source FournosJob not found")
 
+    original_spec = (source_live_job or {}).get("spec") or getattr(source_db_job, "fjob_spec", {}) or {}
+    original_revision = (original_spec.get("env") or {}).get("PULL_PULL_SHA")
+    if original_revision is None:
+        original_revision = getattr(source_db_job, "source_resolved_sha", "") or ""
+    clear_changed_build_snapshot(spec, original_revision)
     owner = _verified_owner(user)
     project = str(forge["project"]).strip()
     forge = _normalize_cloned_rhaiis_spec(spec, forge)
@@ -2474,7 +2484,10 @@ async def update_cpt_run_version(run_id: str, request: Request, _=Depends(requir
     if len(version_label) > 128:
         raise HTTPException(400, "Version label must be 128 characters or fewer")
 
+    if len(run_id) > 36:
+        raise HTTPException(404, "CPT submission not found")
     async with AsyncSessionLocal() as session, session.begin():
+        states = await cpt_run_versions.lock_versions(session, {run_id})
         result = await session.execute(
             select(FournosJob)
             .where(FournosJob.cpt_run_id == run_id)
@@ -2491,6 +2504,7 @@ async def update_cpt_run_version(run_id: str, request: Request, _=Depends(requir
         archive_jobs = archive_result.scalars().all()
         if not jobs and not archive_jobs:
             raise HTTPException(404, "CPT submission not found")
+        states[run_id].local_label = version_label
         for job in jobs:
             metadata = dict(job.cpt_run_metadata or {})
             metadata["version_label"] = version_label

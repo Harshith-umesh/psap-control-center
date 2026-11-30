@@ -59,3 +59,36 @@ it('offers canonical clusters for a legacy display name and submits the selected
   expect(submit.mock.calls[0][1]).not.toHaveProperty('schedule')
   expect(onSubmitted).toHaveBeenCalledWith('/testing/jobs/new-run')
 })
+
+it.each(['new-sha', 'main', 'original-sha'])('preserves job settings and records the selected build %s without Hearth for a regular Forge job', async (revision) => {
+  const cache = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } })
+  cache.setQueryData(['hearthClusters'], { available: false, clusters: [] })
+  cache.setQueryData(['clusters', { activeOnly: false }], { clusters: [] })
+  cache.setQueryData(['fournos-pipelines'], ['forge-full'])
+  cache.setQueryData(['project-ui-schema', 'benchmark'], { found: false })
+  const submit = vi.spyOn(fournosApi, 'editSubmitJob').mockResolvedValue({ status: 'ok', job_name: 'copy', redirect: '/testing/jobs/copy' })
+  const snapshot = {
+    REPO_OWNER: 'team', REPO_NAME: 'repo', PULL_NUMBER: '42', PULL_TITLE: 'Original',
+    PULL_HEAD_REF: 'old-branch', CONTROL_CENTER_PR_URL: 'https://github.com/team/repo/pull/42',
+    CONTROL_CENTER_REQUESTED_SHA: 'original-sha',
+  }
+  render(<QueryClientProvider client={cache}>
+    <EditFournosJobForm name="original" onClose={() => {}} onSubmitted={() => {}} sourceSpec={{
+      cluster: 'manual-cluster', pipeline: 'forge-full', executionEngine: { forge: { project: 'benchmark', args: [] } },
+      env: { PULL_PULL_SHA: 'original-sha', ...snapshot, RUN_LABEL: 'old' },
+    }} />
+  </QueryClientProvider>)
+  if (revision === 'main') fireEvent.click(screen.getByLabelText('Use latest main'))
+  else fireEvent.change(screen.getByLabelText('Commit SHA or release tag'), { target: { value: revision } })
+  fireEvent.click(screen.getByRole('button', { name: 'Add argument' }))
+  fireEvent.change(screen.getByLabelText('Forge argument 1'), { target: { value: 'quick' } })
+  fireEvent.change(screen.getByLabelText('Job environment (JSON)'), { target: { value: '{"RUN_LABEL":"new"}' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Submit as new job' }))
+  await waitFor(() => expect(submit).toHaveBeenCalledTimes(1))
+  const spec = submit.mock.calls[0][1]
+  expect(spec.cluster).toBe('manual-cluster')
+  expect(spec.executionEngine).toMatchObject({ forge: { args: ['quick'] } })
+  expect(spec.env).toEqual({
+    ...(revision === 'original-sha' ? snapshot : {}), PULL_PULL_SHA: revision, RUN_LABEL: 'new',
+  })
+})

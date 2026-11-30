@@ -156,6 +156,16 @@ class FournosJob(Base):
         return f"<FournosJob({self.name} status={self.status})>"
 
 
+class FournosCptRunVersion(Base):
+    """One local correction and the last observed archive version per submission."""
+
+    __tablename__ = "fournos_cpt_run_versions"
+
+    run_id = Column(String(36), primary_key=True)
+    local_label = Column(Text, nullable=True)
+    source_label = Column(Text, nullable=True)
+
+
 class FournosCptRunJobArchive(Base):
     """CPT submission rows retained by the FourNos dashboard.
 

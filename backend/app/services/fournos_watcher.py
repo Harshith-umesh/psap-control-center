@@ -464,9 +464,7 @@ async def _archive_job(job: dict) -> None:
 
     async with _watcher_session() as session, session.begin():
         incoming_cpt_metadata = fields.get("cpt_run_metadata")
-        existing = await db_svc.get_job_by_name(
-            session, job_name, for_update=bool(incoming_cpt_metadata)
-        )
+        existing = await db_svc.get_job_by_name(session, job_name)
         existing_cpt_metadata = (
             existing.cpt_run_metadata
             if existing and existing.cpt_run_id == fields.get("cpt_run_id")
