@@ -53,11 +53,12 @@ class Settings(BaseSettings):
     FOURNOS_API_VERSION: str = "v1"
     FOURNOS_JOB_PLURAL: str = "fournosjobs"
     FOURNOS_K8S_TIMEOUT: int = 30
-    # When unset, let the Fournos operator apply its configured default TTL.
-    FOURNOS_DEFAULT_JOB_TTL: Optional[str] = None
+    # An empty override delegates retention to the Fournos operator.
+    FOURNOS_DEFAULT_JOB_TTL: Optional[str] = "12h"
     TARGET_CLUSTER_SECRETS_NAMESPACE: str = "psap-secrets"
-    # Optional read-only source used by the one-time Fournos history backfill.
+    # Read-only source for Fournos history imports and optional CPT archive sync.
     FOURNOS_ARCHIVE_DATABASE_URL: Optional[str] = None
+    FOURNOS_CPT_ARCHIVE_SYNC_INTERVAL_SECONDS: int = 0
 
     # Tekton CRD settings
     TEKTON_API_GROUP: str = "tekton.dev"

@@ -4,12 +4,12 @@ import { ArrowPathIcon, StopIcon } from '@heroicons/react/24/outline'
 import clsx from 'clsx'
 import { isAdmin } from '../stores/authStore'
 import { useCptRunGroup, useCptRuns, useStopCptRunGroup, useUpdateCptRunVersion } from '../hooks/useFournos'
-import type { CptRunGroup } from '../types'
+import type { CptRunAttempt, CptRunGroup } from '../types'
 
 function statusClass(status: string): string {
   if (status === 'Succeeded') return 'bg-green-50 text-green-700 ring-green-200'
   if (status === 'Running' || status === 'Submitting') return 'bg-blue-50 text-blue-700 ring-blue-200'
-  if (status === 'Failed') return 'bg-red-50 text-red-700 ring-red-200'
+  if (status === 'Failed' || status === 'Not submitted') return 'bg-red-50 text-red-700 ring-red-200'
   if (status === 'Partially failed' || status === 'Partially stopped') return 'bg-amber-50 text-amber-800 ring-amber-200'
   return 'bg-gray-100 text-gray-600 ring-gray-200'
 }
@@ -45,6 +45,65 @@ function Filter({
         {options.map((option) => <option key={option} value={option}>{option}</option>)}
       </select>
     </label>
+  )
+}
+
+function cptGroupHref(groupId: string, submissionId?: string): string {
+  const params = new URLSearchParams({ tab: 'cpt', group: groupId })
+  if (submissionId) params.set('submission', submissionId)
+  return '/testing?' + params.toString()
+}
+
+function CptSubmissionDetails({ attempt }: { attempt: CptRunAttempt }) {
+  return (
+    <section className="space-y-3 rounded-lg border border-gray-200 bg-white p-4">
+      <div className="flex flex-wrap items-center gap-3">
+        <h3 className="text-base font-semibold text-gray-900">
+          Submission {attempt.created_at ? new Date(attempt.created_at).toLocaleString() : attempt.id.slice(0, 8)}
+        </h3>
+        <Status value={attempt.status} />
+      </div>
+      <p className="text-sm text-gray-600">
+        {attempt.succeeded_jobs}/{attempt.job_count} jobs passed · {attempt.failed_jobs} failed or not submitted · {attempt.stopped_jobs} stopped
+      </p>
+      <p className="text-xs text-gray-500">{attempt.owner || 'Unknown owner'} · Forge source {attempt.source || 'unknown'}</p>
+      <p className="text-xs text-gray-500">Each requested profile shows its FournosJob status. Open the job to inspect a failure.</p>
+      <div className="overflow-x-auto rounded-lg border border-gray-200">
+        <table className="min-w-full divide-y divide-gray-200 text-left">
+          <thead className="bg-gray-100">
+            <tr>
+              <th scope="col" className="px-3 py-2 text-xs font-semibold text-gray-600">Model / job</th>
+              {attempt.profiles.map((profile) => (
+                <th key={profile} scope="col" className="px-3 py-2 text-xs font-semibold text-gray-600">{profile}</th>
+              ))}
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-gray-100">
+            {attempt.jobs.map((job, index) => (
+              <tr key={job.name || index}>
+                <th scope="row" className="px-3 py-3 text-sm font-medium text-gray-800">
+                  <span className="block">{job.model}</span>
+                  {job.name ? (
+                    <Link to={'/testing/jobs/' + encodeURIComponent(job.name)} className="font-mono text-xs text-indigo-600 hover:underline">
+                      {job.name}
+                    </Link>
+                  ) : job.message && (
+                    <p className="mt-1 text-xs font-normal text-gray-500">{job.message}</p>
+                  )}
+                </th>
+                {attempt.profiles.map((profile) => (
+                  <td key={profile} className="px-3 py-3 text-sm">
+                    {job.workloads.includes(profile)
+                      ? <Status value={job.status} title={job.message || undefined} />
+                      : <span className="text-gray-400">Not run</span>}
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </section>
   )
 }
 
@@ -130,7 +189,9 @@ export function CptRunGroupDetails({
                                 {cell.job_name}
                               </Link>
                             ) : (
-                              <span className="text-[11px] text-gray-500" title={cell.message || 'No FournosJob was created for this model/profile.'}>Not submitted</span>
+                              <Link to={cptGroupHref(group.id, cell.run_id)} title={cell.message || undefined} className="text-[11px] text-indigo-600 hover:underline">
+                                View submission
+                              </Link>
                             )}
                           </div>
                         </div>
@@ -160,7 +221,7 @@ export function CptRunGroupDetails({
                 <th className="px-3 py-2 text-xs font-semibold uppercase text-gray-500">Jobs</th>
                 <th className="px-3 py-2 text-xs font-semibold uppercase text-gray-500">Status</th>
                 <th className="px-3 py-2 text-xs font-semibold uppercase text-gray-500">Owner</th>
-                <th className="px-3 py-2" />
+                <th className="px-3 py-2 text-xs font-semibold uppercase text-gray-500">Submission</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-100">
@@ -172,7 +233,10 @@ export function CptRunGroupDetails({
                   <td className="px-3 py-2.5 text-xs text-gray-600">{attempt.succeeded_jobs} passed · {attempt.failed_jobs} failed · {attempt.stopped_jobs} stopped / {attempt.job_count}</td>
                   <td className="px-3 py-2.5"><Status value={attempt.status} /></td>
                   <td className="px-3 py-2.5 text-xs text-gray-600">{attempt.owner || '-'}</td>
-                  <td className="whitespace-nowrap px-3 py-2.5 text-right">
+                  <td className="space-x-3 whitespace-nowrap px-3 py-2.5 text-xs font-medium">
+                    <Link to={cptGroupHref(group.id, attempt.id)} className="text-indigo-600 hover:underline">
+                      View submission
+                    </Link>
                     {isAdmin() && (
                       <button type="button" onClick={() => editVersion(attempt.id)} className="text-xs font-medium text-indigo-600 hover:text-indigo-800">
                         Edit version label
@@ -186,31 +250,7 @@ export function CptRunGroupDetails({
         </div>
       </div>
 
-      {group.attempts.some((attempt) => attempt.jobs.length > 0) && (
-        <details className="rounded-md border border-gray-200 bg-white p-3">
-          <summary className="cursor-pointer text-xs font-semibold text-gray-600">Jobs in each submission</summary>
-          <div className="mt-3 space-y-3">
-            {group.attempts.map((attempt) => (
-              <div key={attempt.id}>
-                <p className="mb-1 text-xs font-medium text-gray-500">{new Date(attempt.created_at).toLocaleString()}</p>
-                <div className="flex flex-wrap gap-2">
-                  {attempt.jobs.map((job) => (
-                    job.name ? (
-                      <Link key={job.name} to={`/testing/jobs/${encodeURIComponent(job.name)}`} className="inline-flex items-center gap-1 rounded border border-gray-200 px-2 py-1 text-xs text-indigo-600 hover:bg-indigo-50">
-                        {job.model}: {job.status}
-                      </Link>
-                    ) : (
-                      <span key={`${attempt.id}-${job.model}`} className="inline-flex items-center gap-1 rounded border border-gray-200 px-2 py-1 text-xs text-gray-500">
-                        {job.model}: {job.status}
-                      </span>
-                    )
-                  ))}
-                </div>
-              </div>
-            ))}
-          </div>
-        </details>
-      )}
+
     </div>
   )
 }
@@ -226,6 +266,7 @@ export default function CptJobsPanel() {
   const [page, setPage] = useState(1)
   const pageSize = 25
   const groupId = searchParams.get('group') || ''
+  const submissionId = searchParams.get('submission') || ''
   const { data, isLoading, isError, error, refetch } = useCptRuns({
     project, version, accelerator, cluster, owner, show_stopped: showStopped,
     page, per_page: pageSize,
@@ -236,13 +277,16 @@ export default function CptJobsPanel() {
   const backParams = new URLSearchParams(searchParams)
   backParams.set('tab', 'cpt')
   backParams.delete('group')
+  backParams.delete('submission')
 
   if (groupId) {
     const group = selectedGroupQuery.data
+    const attempt = group?.attempts.find((item) => item.id === submissionId)
+    const backHref = submissionId ? cptGroupHref(groupId) : '/testing?' + backParams.toString()
     return (
       <section className="space-y-4 p-4 sm:p-5">
-        <Link to={`/testing?${backParams.toString()}`} className="inline-flex items-center gap-1 text-sm font-medium text-indigo-600 hover:text-indigo-800">
-          ← CPT Jobs
+        <Link to={backHref} className="inline-flex items-center gap-1 text-sm font-medium text-indigo-600 hover:text-indigo-800">
+          {submissionId ? '← CPT group' : '← CPT Jobs'}
         </Link>
         {selectedGroupQuery.isLoading ? (
           <div className="rounded-lg border border-gray-200 bg-white px-4 py-12 text-center text-sm text-gray-400">Loading CPT group…</div>
@@ -276,15 +320,21 @@ export default function CptJobsPanel() {
               <div><dt className="text-xs font-medium uppercase text-gray-400">Latest submission</dt><dd className="mt-1 text-gray-700">{group.latest_created_at ? new Date(group.latest_created_at).toLocaleString() : '-'}</dd></div>
             </dl>
 
-            <CptRunGroupDetails
-              group={group}
-              onVersionUpdated={(updatedGroupId) => {
-                const next = new URLSearchParams(searchParams)
-                next.set('tab', 'cpt')
-                next.set('group', updatedGroupId)
-                setSearchParams(next, { replace: true })
-              }}
-            />
+            {submissionId ? (
+              attempt
+                ? <CptSubmissionDetails attempt={attempt} />
+                : <p className="rounded-lg border border-gray-200 bg-white p-4 text-sm text-gray-500">This submission is no longer in the current group.</p>
+            ) : (
+              <CptRunGroupDetails
+                group={group}
+                onVersionUpdated={(updatedGroupId) => {
+                  const next = new URLSearchParams(searchParams)
+                  next.set('tab', 'cpt')
+                  next.set('group', updatedGroupId)
+                  setSearchParams(next, { replace: true })
+                }}
+              />
+            )}
           </>
         )}
       </section>
@@ -356,7 +406,14 @@ export default function CptJobsPanel() {
                     <span className="block text-xs text-green-700">Passed {passedModels}</span>
                     <span className="block text-xs text-red-700">Failed {failedModels}</span>
                     <span className="block text-xs text-gray-500">Stopped {stoppedModels}{activeModels ? ` · Running ${activeModels}` : ''}</span>
-                    <span className="mt-1 block text-xs text-gray-400">{group.submitted_model_count}/{group.configured_model_count ?? group.submitted_model_count} configured models submitted</span>
+                    <span className="mt-1 block text-xs text-gray-500">
+                      {group.configured_model_count === null
+                        ? group.submitted_model_count + ' submitted · catalog total unavailable'
+                        : group.submitted_model_count + '/' + group.configured_model_count + ' configured models submitted'}
+                    </span>
+                    {group.configured_model_count_from_catalog && (
+                      <span className="block text-xs text-gray-500">Total from current Forge catalog</span>
+                    )}
                     {group.not_submitted_model_count > 0 && <span className="block text-xs text-amber-700">{group.not_submitted_model_count} model(s) not submitted</span>}
                   </td>
                   <td className="px-3 py-3"><Status value={group.status} /></td>

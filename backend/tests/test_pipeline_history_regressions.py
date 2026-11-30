@@ -13,6 +13,7 @@ from app.services import fournos_watcher as watcher
 from app.services.source_provenance import extract_source_request_fields
 from app.api import fournos as fournos_api
 from app.core import database as database_core
+from app.core.config import Settings
 from app.services import fournos_db_service as db_service
 from app.services import project_ui_schema
 from app.schemas.fournos import (
@@ -258,6 +259,39 @@ def test_failure_enrichment_does_not_backfill_migrated_history():
         transitioning_into_terminal=False,
         enrichment_attempts=0,
     ) is True
+
+
+@pytest.mark.parametrize(
+    ("phase", "completed_minutes_ago", "condition_minutes_ago", "visible"),
+    [
+        ("Failed", 20, [], False),
+        ("Failed", 20, [1], False),  # completion time takes precedence
+        ("Succeeded", 1, [20], True),
+        ("Stopped", None, [1, 20, None], True),  # newest usable transition wins
+        ("Failed", None, [20], False),
+        ("Failed", None, [None], False),
+        ("Running", None, [], True),
+    ],
+)
+def test_live_jobs_age_out_after_terminal_grace(
+    phase, completed_minutes_ago, condition_minutes_ago, visible,
+):
+    now = datetime.now(timezone.utc)
+
+    def timestamp(minutes):
+        return (now - timedelta(minutes=minutes)).isoformat()
+
+    status = {
+        "phase": phase,
+        "conditions": [
+            {"lastTransitionTime": timestamp(minutes) if minutes is not None else "invalid"}
+            for minutes in condition_minutes_ago
+        ],
+    }
+    if completed_minutes_ago is not None:
+        status["completionTime"] = timestamp(completed_minutes_ago)
+    job = {"metadata": {"name": "sample"}, "status": status}
+    assert bool(fournos_api._visible_live_jobs([job])) is visible
 
 
 def test_testing_list_sort_uses_latest_available_date():
@@ -530,7 +564,16 @@ def test_watcher_archives_cpt_identity_from_fournos_dashboard_annotations():
     assert fields["cpt_run_metadata"]["forge_source"] == "abc123"
 
 
-def test_submission_persists_pr_provenance_before_kubernetes_create(monkeypatch):
+@pytest.fixture
+def use_default_job_ttl(monkeypatch):
+    monkeypatch.delenv("FOURNOS_DEFAULT_JOB_TTL", raising=False)
+    monkeypatch.setattr(
+        fournos_api.settings, "FOURNOS_DEFAULT_JOB_TTL",
+        Settings(_env_file=None).FOURNOS_DEFAULT_JOB_TTL,
+    )
+
+
+def test_submission_persists_pr_provenance_before_kubernetes_create(monkeypatch, use_default_job_ttl):
     sha = "c" * 40
     repository = "openshift-psap/forge"
     events = []
@@ -603,10 +646,11 @@ def test_submission_persists_pr_provenance_before_kubernetes_create(monkeypatch)
     assert persisted["source_resolved_sha"] == sha
     assert created_body["spec"]["env"]["PULL_PULL_SHA"] == sha
     assert created_body["spec"]["priority"] == "nightly"
+    assert created_body["spec"]["ttl"] == "12h"
     assert persisted["fjob_spec"]["env"] == created_body["spec"]["env"]
 
 
-def test_matrix_recurring_submission_preserves_pr_provenance(monkeypatch):
+def test_matrix_recurring_submission_preserves_pr_provenance(monkeypatch, use_default_job_ttl):
     sha = "e" * 40
     repository = "openshift-psap/forge"
     persisted = []
@@ -645,7 +689,11 @@ def test_matrix_recurring_submission_preserves_pr_provenance(monkeypatch):
         fournos_api.k8s, "create_fournos_job", create_fournos_job
     )
     schema_models = [
-        SimpleNamespace(key="model-a", label="Model A", overrides={}, tp=None, workloads=["profile1", "profile4"]),
+        SimpleNamespace(
+            key="model-a/tp4", label="Model A",
+            overrides={"tests.rhaiis.version": "catalog", "rhaiis.engines.vllm.images.amd": "catalog"},
+            tp=4, workloads=["profile1", "profile4"],
+        ),
         SimpleNamespace(key="model-b", label="Model B", overrides={}, tp=None, workloads=["profile1"]),
         SimpleNamespace(key="model-legacy", label="Model Legacy", overrides={}, tp=None, workloads=None),
         SimpleNamespace(key="model-no-match", label="Model No Match", overrides={}, tp=None, workloads=["profile2"]),
@@ -655,7 +703,11 @@ def test_matrix_recurring_submission_preserves_pr_provenance(monkeypatch):
         clusters=["mi355x"],
         workloads=["profile1", "profile2", "profile4", "profile5"],
         models=schema_models,
-        overrides={},
+        overrides={
+            "rhaiis.engines.vllm.args.enable-prefix-caching": True,
+            "tests.rhaiis.warmup": False,
+            "workloads.custom.max_seconds": 45,
+        },
         gpu_type=None,
     )
     async def get_schema(_project):
@@ -670,7 +722,7 @@ def test_matrix_recurring_submission_preserves_pr_provenance(monkeypatch):
         args=["amd", "vllm", "mi355x"],
         models=[
             SubmitMatrixModelInput(
-                key="model-a",
+                key="model-a/tp4",
                 label="Model A",
                 workloads=["profile1", "profile4"],
             ),
@@ -716,27 +768,42 @@ def test_matrix_recurring_submission_preserves_pr_provenance(monkeypatch):
 
     assert response["status"] == "ok"
     assert len(created) == len(persisted) == 3
+    assert all(body["spec"]["ttl"] == "12h" for body in created)
     assert [row["namespace"] for row in persisted] == [body["metadata"]["namespace"] for body in created]
     assert all("priority" not in body["spec"] for body in created)
     assert [
-        body["spec"]["executionEngine"]["forge"]["args"][-2:]
+        body["spec"]["executionEngine"]["forge"]["args"]
         for body in created
     ] == [
-        ["profile1", "profile4"],
-        ["model-b", "profile1"],
-        ["profile4", "profile5"],
+        ["amd", "vllm", "mi355x", "model-a"],
+        ["amd", "vllm", "mi355x", "model-b"],
+        ["amd", "vllm", "mi355x", "model-legacy"],
     ]
+    assert persisted[0]["cpt_run_metadata"]["model_key"] == "model-a/tp4"
+    assert persisted[0]["cpt_run_metadata"]["model_preset"] == "model-a"
+    assert created[0]["spec"]["hardware"]["gpuCount"] == 4
+    assert created[0]["spec"]["executionEngine"]["forge"]["configOverrides"][
+        "rhaiis.engines.vllm.args.tensor-parallel-size"
+    ] == 4
+    for body in created:
+        assert body["spec"]["secretRefs"] == ["psap-forge-dashboard-s3", "psap-forge-notifications"]
+        overrides = body["spec"]["executionEngine"]["forge"]["configOverrides"]
+        assert overrides["tests.rhaiis.version"] == "RHAIIS-test"
+        assert overrides["rhaiis.engines.vllm.images.amd"] == "vllm:test"
+        assert overrides["rhaiis.engines.vllm.args.enable-prefix-caching"] is True
+        assert overrides["tests.rhaiis.warmup"] is False
+        assert overrides["workloads.custom.max_seconds"] == 45
     # Model A and B get only their supported profile intersection; legacy
     # clients still receive the globally selected list.
     assert created[0]["spec"]["executionEngine"]["forge"]["configOverrides"][
         "tests.rhaiis.workload_keys"
-    ] == '["profile1", "profile4"]'
+    ] == ["profile1", "profile4"]
     assert created[1]["spec"]["executionEngine"]["forge"]["configOverrides"][
         "tests.rhaiis.workload_keys"
-    ] == '["profile1"]'
+    ] == ["profile1"]
     assert created[2]["spec"]["executionEngine"]["forge"]["configOverrides"][
         "tests.rhaiis.workload_keys"
-    ] == '["profile1", "profile4", "profile5"]'
+    ] == ["profile1", "profile4", "profile5"]
     assert [
         item["cpt_run_metadata"]["workloads"] for item in persisted
     ] == [
@@ -853,8 +920,134 @@ def test_rhaiis_overrides_normalize_to_forge_keys():
         },
     ) == {
         "tests.rhaiis.slack_user": "U0123456789",
-        "tests.rhaiis.workload_keys": '["profile1", "custom"]',
+        "tests.rhaiis.workload_keys": ["profile1", "custom"],
     }
+
+
+@pytest.mark.parametrize(
+    ("route", "submitted_workloads"),
+    [
+        ("submit", ["ci-quick"]),
+        ("submit", '["ci-quick"]'),
+        ("edit", '["ci-quick"]'),
+        ("rerun", '["ci-quick"]'),
+    ],
+)
+def test_rhaiis_submission_preserves_workload_list(monkeypatch, route, submitted_workloads):
+    from app.schemas.fournos import EditJobSubmitRequest
+
+    workload_key = "tests.rhaiis.workload_keys"
+    spec = {
+        "cluster": "zeus",
+        "pipeline": "forge-full",
+        "executionEngine": {
+            "forge": {
+                "project": "rhaiis",
+                "args": ["ci-test", "zeus"],
+                "configOverrides": {
+                    workload_key: submitted_workloads,
+                    "rhaiis.engines.vllm.args.enable-prefix-caching": "true",
+                    "tests.rhaiis.warmup": "false",
+                },
+            }
+        },
+    }
+    created = []
+    persisted = []
+    monkeypatch.setattr(fournos_api, "AsyncSessionLocal", lambda: _FakeSession())
+
+    async def upsert_job(_session, **kwargs):
+        persisted.append(kwargs)
+
+    async def get_job_by_name(_session, _name):
+        return None
+
+    def create_fournos_job(body):
+        created.append(body)
+        return body
+
+    monkeypatch.setattr(fournos_api.db_svc, "get_job_by_name", get_job_by_name)
+    monkeypatch.setattr(fournos_api.db_svc, "upsert_job", upsert_job)
+    monkeypatch.setattr(fournos_api.k8s, "get_fournos_job", lambda _name: {"spec": spec})
+    monkeypatch.setattr(fournos_api.k8s, "create_fournos_job", create_fournos_job)
+    user = {"subject": "local:tester", "name": "tester", "role": "admin"}
+
+    if route == "submit":
+        request = SubmitJobRequest(
+            project="rhaiis", cluster="zeus", args=["ci-test", "zeus"],
+            use_latest_main=True,
+            config_overrides=spec["executionEngine"]["forge"]["configOverrides"],
+        )
+        asyncio.run(fournos_api.submit_job(request, user=user))
+    elif route == "edit":
+        spec["env"] = {
+            "PULL_PULL_SHA": "old-sha", "PULL_NUMBER": "42", "PULL_TITLE": "Old change",
+            "PULL_HEAD_REF": "old-branch", "REPO_OWNER": "team", "REPO_NAME": "repo",
+            "CONTROL_CENTER_REQUESTED_SHA": "old-sha",
+            "CONTROL_CENTER_PR_URL": "https://github.com/team/repo/pull/42",
+            "RUN_LABEL": "nightly",
+        }
+        edited = {**spec, "env": {**spec["env"], "PULL_PULL_SHA": "new-sha"}}
+        asyncio.run(fournos_api.edit_and_submit_job("source", EditJobSubmitRequest(spec=edited), user=user))
+        assert created[0]["spec"]["env"] == {"PULL_PULL_SHA": "new-sha", "RUN_LABEL": "nightly"}
+        assert persisted[0]["source_pr_number"] is None
+        assert persisted[0]["source_pr_url"] == persisted[0]["source_head_branch"] == ""
+        assert persisted[0]["source_requested_sha"] == persisted[0]["source_resolved_sha"] == "new-sha"
+    else:
+        asyncio.run(fournos_api.rerun_job("source", user=user))
+
+    assert len(created) == len(persisted) == 1
+    submitted = created[0]["spec"]["executionEngine"]["forge"]["configOverrides"]
+    assert submitted[workload_key] == ["ci-quick"]
+    assert submitted["rhaiis.engines.vllm.args.enable-prefix-caching"] is True
+    assert submitted["tests.rhaiis.warmup"] is False
+    assert persisted[0]["config_overrides"] == submitted
+    assert spec["executionEngine"]["forge"]["configOverrides"][workload_key] == submitted_workloads
+
+
+def test_rhaiis_workload_overrides_validate_and_preserve_precedence():
+    key = "tests.rhaiis.workload_keys"
+    old_key = "tests.rhaiis.workload_key"
+    assert fournos_api._normalize_rhaiis_overrides("rhaiis", {old_key: "ci-quick"}) == {key: ["ci-quick"]}
+    assert fournos_api._normalize_rhaiis_overrides(
+        "rhaiis", {old_key: "ci-quick", key: ["profile4", "profile6"]}
+    ) == {key: ["profile4", "profile6"]}
+    with pytest.raises(HTTPException, match="must be a list of workload names"):
+        fournos_api._normalize_rhaiis_overrides("rhaiis", {key: '["ci-quick"'})
+    with pytest.raises(HTTPException, match="must be a list of workload names"):
+        fournos_api._normalize_rhaiis_overrides("rhaiis", {key: [["ci-quick"]]})
+    assert fournos_api._normalize_rhaiis_overrides("llm_d", {key: "unchanged"}) == {key: "unchanged"}
+
+
+def test_rhaiis_override_compatibility_converts_only_known_typed_keys():
+    values = fournos_api._normalize_rhaiis_overrides("rhaiis", {
+        "rhaiis.profiler.enabled": "false",
+        "rhaiis.agent_analysis.enabled": "false",
+        "tests.rhaiis.slack_notify_always": True,
+        "caliper.postprocess.csv_dashboard.enabled": "false",
+        "rhaiis.engines.vllm.args.tensor-parallel-size": "4",
+        "workloads.custom.rates": "[1, 4, 8.5]",
+        "workloads.custom.samples": "100",
+        "rhaiis.env_vars.MY_FLAG": "false",
+        "tests.rhaiis.version": "123",
+        "rhaiis.engines.vllm.images.nvidia": "example/vllm:v0.24.0",
+    })
+    assert values == {
+        "rhaiis.profiler.enabled": False,
+        "rhaiis.agent_analysis.enabled": False,
+        "tests.rhaiis.slack_notify_always": True,
+        "caliper.postprocess.csv_dashboard.enabled": False,
+        "rhaiis.engines.vllm.args.tensor-parallel-size": 4,
+        "workloads.custom.rates": [1, 4, 8.5],
+        "workloads.custom.samples": 100,
+        "rhaiis.env_vars.MY_FLAG": "false",
+        "tests.rhaiis.version": "123",
+        "rhaiis.engines.vllm.images.nvidia": "example/vllm:v0.24.0",
+    }
+    with pytest.raises(HTTPException, match="must be true or false"):
+        fournos_api._normalize_rhaiis_overrides(
+            "rhaiis", {"rhaiis.engines.vllm.args.enable-prefix-caching": "maybe"}
+        )
 
 
 def test_rhaiis_schema_adds_legacy_controls(monkeypatch):

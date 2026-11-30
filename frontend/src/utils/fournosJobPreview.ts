@@ -14,8 +14,8 @@ const API_VERSION = 'fournos.dev/v1'
 
 export function mergeMatrixConfigOverrides(
   pipelineOverrides: Record<string, unknown>,
-  formOverrides: Record<string, string>,
-): Record<string, string> {
+  formOverrides: Record<string, unknown>,
+): Record<string, unknown> {
   const normalizedPipeline = Object.fromEntries(
     Object.entries(pipelineOverrides).map(([key, value]) => [
       key,
@@ -52,7 +52,7 @@ interface SharedInput {
   pullSha: string
   pullRequest?: PullRequestSelection | null
   args: string[]
-  configOverrides: Record<string, string>
+  configOverrides: Record<string, unknown>
   gpuType?: string
   gpuCount?: number
   /** Cron expression, UTC — mutually exclusive with scheduledStartTime. */
@@ -126,16 +126,18 @@ export function buildMatrixJobPreviews(
   input: SharedInput & {
     models: {
       key: string
-      overrides: Record<string, string>
+      overrides: Record<string, unknown>
       gpuCount?: number | null
       workloads?: string[]
+      forgeArgs?: string[]
     }[]
     workloads: string[]
+    secretRefs?: string[]
   }
 ): Record<string, unknown>[] {
   return input.models.map((model) => {
     const workloads = model.workloads ?? input.workloads
-    const args = [...input.args, model.key, ...workloads]
+    const args = model.forgeArgs ?? [...input.args, model.key, ...workloads]
     const overrides = { ...input.configOverrides, ...model.overrides }
     const displayName = `${input.project}-${model.key}-${input.cluster}`
 
@@ -153,6 +155,7 @@ export function buildMatrixJobPreviews(
     if (input.gpuType?.trim() || model.gpuCount) {
       spec.hardware = { gpuType: input.gpuType?.trim() || 'unknown', gpuCount: model.gpuCount || 1 }
     }
+    if (input.secretRefs?.length) spec.secretRefs = input.secretRefs
     const env = sourceEnvironment(input)
     if (env) spec.env = env
     applyScheduling(spec, input)

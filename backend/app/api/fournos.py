@@ -84,13 +84,13 @@ from app.schemas.ui_schema import ProjectUiSchemaResponse, UiPipeline
 from app.services import fournos_db_service as db_svc
 from app.services import cpt_run_views
 from app.services.job_name_search import compile_job_name_pattern
-from app.services import rhaiis_inference_logs
+from app.services import rhaiis_inference_logs, rhaiis_submission
 from app.services import fournos_k8s_client as k8s
 from app.services.hearth_service import get_hearth_service
-from app.services import pipeline_definitions
+from app.services import cpt_run_versions, pipeline_definitions
 from app.services import project_adapters
 from app.services import project_ui_schema, recurring_schedule
-from app.services.source_provenance import extract_source_request_fields
+from app.services.source_provenance import clear_changed_build_snapshot, extract_source_request_fields
 from app.services.failure_details import (
     first_actionable_failure,
     select_failure_summary,
@@ -235,6 +235,15 @@ def _normalize_rhaiis_overrides(
     project: str, overrides: dict[str, Any]
 ) -> dict[str, Any]:
     return project_adapters.normalize_overrides(project, overrides)
+
+
+def _normalize_cloned_rhaiis_spec(spec: dict[str, Any], forge: dict[str, Any]) -> dict[str, Any]:
+    overrides = forge.get("configOverrides")
+    if forge.get("project") != "rhaiis" or not isinstance(overrides, dict):
+        return forge
+    forge = {**forge, "configOverrides": _normalize_rhaiis_overrides("rhaiis", overrides)}
+    spec["executionEngine"] = {**spec["executionEngine"], "forge": forge}
+    return forge
 
 
 # ─── helper functions ────────────────────────────────────────────────────
@@ -657,8 +666,6 @@ def _get_live_jobs_sync(*, raise_on_error: bool = False) -> list:
 
 
 def _visible_live_jobs(jobs: list) -> list:
-    from dateutil.parser import parse
-
     parent_subjects = {
         job.get("metadata", {}).get("name", ""): _live_job_requester_subject(job)
         for job in jobs
@@ -679,18 +686,16 @@ def _visible_live_jobs(jobs: list) -> list:
         # no spec.schedule of their own) are real jobs and stay visible here.
         if j.get("spec", {}).get("schedule"):
             continue
-        phase = j.get("status", {}).get("phase", "")
-        if phase in ("Succeeded", "Failed", "Stopped"):
-            conditions = j.get("status", {}).get("conditions", [])
-            last_ts = None
-            for c in conditions:
-                ts_str = c.get("lastTransitionTime")
-                if ts_str:
-                    try:
-                        last_ts = parse(ts_str)
-                    except Exception:
-                        pass
-            if last_ts and (now - last_ts).total_seconds() > _COMPLETED_GRACE_SECONDS:
+        status = j.get("status") or {}
+        if status.get("phase") in db_svc.TERMINAL_STATUSES:
+            completed_at = _parse_iso_utc(status.get("completionTime"))
+            if completed_at is None:
+                condition_times = (
+                    _parse_iso_utc(condition.get("lastTransitionTime"))
+                    for condition in status.get("conditions") or []
+                )
+                completed_at = max((ts for ts in condition_times if ts is not None), default=None)
+            if completed_at is None or (now - completed_at).total_seconds() > _COMPLETED_GRACE_SECONDS:
                 continue
         visible.append(_inherit_live_requester(j, parent_subjects))
     visible.sort(
@@ -712,7 +717,7 @@ async def _get_live_jobs(*, raise_on_error: bool = False) -> list:
 def _parse_iso_utc(value: Optional[str]) -> Optional[datetime]:
     """Parse a UTC ISO-8601 timestamp (as sent by the frontend's
     timezone.ts, always ending in "Z") into an aware datetime, or None."""
-    if not value:
+    if not isinstance(value, str) or not value:
         return None
     try:
         dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
@@ -1638,6 +1643,7 @@ async def rerun_job(job_name: str, user=Depends(require_admin)):
     spec = dict(job.get("spec", {}))
     forge = spec.get("executionEngine", {}).get("forge", {})
     project = forge.get("project", "unknown")
+    forge = _normalize_cloned_rhaiis_spec(spec, forge)
     spec.pop("shutdown", None)
     if settings.FOURNOS_DEFAULT_JOB_TTL:
         spec.setdefault("ttl", settings.FOURNOS_DEFAULT_JOB_TTL)
@@ -1645,6 +1651,8 @@ async def rerun_job(job_name: str, user=Depends(require_admin)):
     cpt_run_id, cpt_run_metadata = cpt_run_views.build_new_cpt_attempt(
         source_db_job, spec, spec["owner"]
     )
+    if cpt_run_id and project == "rhaiis":
+        forge = rhaiis_submission.repair_cpt_clone(spec, forge, cpt_run_metadata)
 
     new_name = k8s.sanitize_job_name("forge-{}".format(project))
     body = {
@@ -1767,6 +1775,11 @@ async def edit_and_submit_job(
         forge.get("configOverrides", {}), dict
     ):
         raise HTTPException(400, "Forge args and configOverrides must be valid lists/objects")
+    env = spec.get("env")
+    if env is not None and (
+        not isinstance(env, dict) or any(not isinstance(value, str) for value in env.values())
+    ):
+        raise HTTPException(400, "Environment variables must be an object with string values")
 
     source_db_job = None
     async with AsyncSessionLocal() as session:
@@ -1782,8 +1795,14 @@ async def edit_and_submit_job(
     if source_db_job is None and source_live_job is None:
         raise HTTPException(404, "Source FournosJob not found")
 
+    original_spec = (source_live_job or {}).get("spec") or getattr(source_db_job, "fjob_spec", {}) or {}
+    original_revision = (original_spec.get("env") or {}).get("PULL_PULL_SHA")
+    if original_revision is None:
+        original_revision = getattr(source_db_job, "source_resolved_sha", "") or ""
+    clear_changed_build_snapshot(spec, original_revision)
     owner = _verified_owner(user)
     project = str(forge["project"]).strip()
+    forge = _normalize_cloned_rhaiis_spec(spec, forge)
     spec.pop("shutdown", None)
     spec["owner"] = owner
     if settings.FOURNOS_DEFAULT_JOB_TTL:
@@ -1791,6 +1810,8 @@ async def edit_and_submit_job(
     cpt_run_id, cpt_run_metadata = cpt_run_views.build_new_cpt_attempt(
         source_db_job, spec, owner
     )
+    if cpt_run_id and project == "rhaiis":
+        forge = rhaiis_submission.repair_cpt_clone(spec, forge, cpt_run_metadata)
     new_name = k8s.sanitize_job_name("forge-{}".format(project))
     body = {
         "apiVersion": "{}/{}".format(
@@ -2233,7 +2254,25 @@ async def _load_cpt_run_groups(group_ids: list[str]) -> list[dict[str, Any]]:
             stop_requested_at=archived.stop_requested_at,
             cpt_stop_message=archived.stop_message,
         ))
-    return cpt_run_views.build_cpt_run_groups(jobs)
+    groups = cpt_run_views.build_cpt_run_groups(jobs)
+    legacy_groups = [
+        group for group in groups
+        if group["project"] == "rhaiis" and group["configured_model_count"] is None
+    ]
+    if legacy_groups:
+        schema = await project_ui_schema.get_schema("rhaiis")
+        counts = {
+            pipeline.key: len(pipeline.models)
+            for mode in (schema.modes if schema else [])
+            if mode.id == "cpt"
+            for pipeline in mode.pipelines
+        }
+        for group in legacy_groups:
+            count = counts.get(group["pipeline_key"])
+            if count is not None:
+                group["configured_model_count"] = count
+                group["configured_model_count_from_catalog"] = True
+    return groups
 
 
 _CPT_FILTER_OPTIONS_CACHE: dict[bool, tuple[float, dict[str, list[str]]]] = {}
@@ -2463,27 +2502,37 @@ async def update_cpt_run_version(run_id: str, request: Request, _=Depends(requir
     if len(version_label) > 128:
         raise HTTPException(400, "Version label must be 128 characters or fewer")
 
+    if len(run_id) > 36:
+        raise HTTPException(404, "CPT submission not found")
     async with AsyncSessionLocal() as session, session.begin():
+        states = await cpt_run_versions.lock_versions(session, {run_id})
         result = await session.execute(
-            select(FournosJob).where(FournosJob.cpt_run_id == run_id)
+            select(FournosJob)
+            .where(FournosJob.cpt_run_id == run_id)
+            .order_by(FournosJob.name)
+            .with_for_update()
         )
         jobs = result.scalars().all()
         archive_result = await session.execute(
-            select(FournosCptRunJobArchive).where(
-                FournosCptRunJobArchive.run_id == run_id
-            )
+            select(FournosCptRunJobArchive)
+            .where(FournosCptRunJobArchive.run_id == run_id)
+            .order_by(FournosCptRunJobArchive.id)
+            .with_for_update()
         )
         archive_jobs = archive_result.scalars().all()
         if not jobs and not archive_jobs:
             raise HTTPException(404, "CPT submission not found")
+        states[run_id].local_label = version_label
         for job in jobs:
             metadata = dict(job.cpt_run_metadata or {})
             metadata["version_label"] = version_label
+            metadata[cpt_run_views.LOCAL_VERSION_OVERRIDE_KEY] = True
             job.cpt_run_metadata = metadata
             job.cpt_group_id = cpt_run_views.cpt_group_id(metadata)
         for archive_job in archive_jobs:
             metadata = dict(archive_job.cpt_run_metadata or {})
             metadata["version_label"] = version_label
+            metadata[cpt_run_views.LOCAL_VERSION_OVERRIDE_KEY] = True
             archive_job.cpt_run_metadata = metadata
             archive_job.cpt_group_id = cpt_run_views.cpt_group_id(metadata)
         await session.flush()
@@ -2654,7 +2703,8 @@ async def submit_matrix(req: SubmitMatrixRequest, user=Depends(require_auth)):
         await _validate_matrix_submission(req)
     )
     is_cpt_submission = req.matrix_mode_id.strip() == "cpt"
-    if req.project.strip().lower() == "rhaiis" and is_cpt_submission:
+    is_rhaiis_cpt = req.project.strip().lower() == "rhaiis" and is_cpt_submission
+    if is_rhaiis_cpt:
         if not req.version_label.strip():
             raise HTTPException(400, "Version label is required for RHAIIS CPT submissions")
         if not req.engine_version.strip():
@@ -2668,6 +2718,8 @@ async def submit_matrix(req: SubmitMatrixRequest, user=Depends(require_auth)):
     matrix_gpu_type = str(
         getattr(selected_pipeline, "gpu_type", None) or req.gpu_type
     ).strip()
+    if is_rhaiis_cpt and (not matrix_accelerator or not matrix_engine):
+        raise HTTPException(400, "Engine and accelerator are required for RHAIIS CPT submissions")
     try:
         normalized_work_items = normalize_work_items(req.work_items)
         normalized_run_group_ids = normalize_group_ids(req.run_group_ids)
@@ -2732,26 +2784,49 @@ async def submit_matrix(req: SubmitMatrixRequest, user=Depends(require_auth)):
         "started_at": run_started_at,
     }
     submitted_models = {model.key: model for model in req.models}
-    cpt_tracking_persisted = False
-    for (model_item, model_workloads), job_name in zip(selected_models, job_names):
-        args = list(req.args) + [model_item.key] + model_workloads
-
+    # Validate all overrides before persisting any rows or launching a model.
+    prepared_overrides = []
+    for model_item, model_workloads in selected_models:
         job_overrides: dict[str, Any] = dict(selected_pipeline.overrides)
         job_overrides.update(req.config_overrides)
         job_overrides.update(model_item.overrides)
-        job_overrides = project_adapters.normalize_overrides(
-            req.project, job_overrides
-        )
         project_adapters.add_matrix_workload_override(
             req.project, job_overrides, model_workloads
         )
+        if is_rhaiis_cpt:
+            rhaiis_submission.add_cpt_launch_overrides(
+                job_overrides,
+                engine=matrix_engine,
+                accelerator=matrix_accelerator,
+                tp=model_item.tp,
+                version_label=req.version_label.strip(),
+                engine_version=req.engine_version.strip(),
+            )
+        prepared_overrides.append(
+            project_adapters.normalize_overrides(req.project, job_overrides)
+        )
 
+    cpt_tracking_persisted = False
+    for (model_item, model_workloads), job_name, job_overrides in zip(
+        selected_models, job_names, prepared_overrides
+    ):
+        model_preset = (
+            rhaiis_submission.cpt_model_preset(model_item.key)
+            if is_rhaiis_cpt else model_item.key
+        )
+        args = (
+            [matrix_accelerator, matrix_engine, matrix_cluster, model_preset]
+            if is_rhaiis_cpt else list(req.args) + [model_item.key] + model_workloads
+        )
         display_name = "{}-{}-{}".format(req.project, model_item.key, matrix_cluster)
         env = dict(source_env)
         cpt_run_metadata = {
             **cpt_run_base,
             "model_key": model_item.key,
-            "model_name": model_item.label.strip() or model_item.key,
+            "model_name": (
+                model_item.key if is_rhaiis_cpt else model_item.label.strip() or model_item.key
+            ),
+            "model_preset": model_preset,
             "workloads": list(model_workloads),
         } if cpt_run_id else {}
 
@@ -2780,6 +2855,8 @@ async def submit_matrix(req: SubmitMatrixRequest, user=Depends(require_auth)):
                 "gpuType": matrix_gpu_type or "unknown",
                 "gpuCount": model_gpu_count or 1,
             }
+        if is_rhaiis_cpt:
+            spec["secretRefs"] = list(rhaiis_submission.CPT_SECRET_REFS)
         _apply_scheduling(spec, req.schedule, req.scheduled_start_time)
 
         body: dict[str, Any] = {

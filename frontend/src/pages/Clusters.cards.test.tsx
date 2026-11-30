@@ -78,9 +78,10 @@ it('groups active pods by namespace and only fetches each history while its pane
   expect(history).toHaveBeenCalledTimes(1)
 })
 
-it('offers cluster details in the signed-out actions menu and keeps the cluster name as a heading', async () => {
+it('lists active clusters and offers signed-out users cluster details in the actions menu', async () => {
   renderClusters()
   const card = within(await screen.findByRole('article', { name: 'beta' }))
+  expect(clusterApi.list).toHaveBeenCalledWith(true, true, true)
   expect(card.getByRole('heading', { name: 'beta' })).toBeVisible()
   expect(card.queryByRole('link', { name: 'beta' })).toBeNull()
   fireEvent.click(card.getByRole('button', { name: 'Actions for beta' }))

@@ -218,6 +218,7 @@ export default function DynamicSubmitForm({
   )
   const isMatrix = activeMode?.kind === 'matrix'
   const projectAdapter = useMemo(() => getProjectSubmitAdapter(project), [project])
+  const preserveOverrideTypes = projectAdapter?.preserveOverrideTypes === true
 
   const [values, setValues] = useState<Record<string, unknown>>({})
   const [quickPresetKey, setQuickPresetKey] = useState('')
@@ -385,16 +386,16 @@ export default function DynamicSubmitForm({
   // Shared-field args/overrides: every mode's own declared fields (arg
   // fields -> args, override fields -> config_overrides) plus any selected
   // quick preset — identical logic whether the mode is `form` or `matrix`.
-  const collectSharedArgsAndOverrides = (): { args: string[]; overrides: Record<string, string> } => {
+  const collectSharedArgsAndOverrides = (): { args: string[]; overrides: Record<string, unknown> } => {
     const args: string[] = []
-    const overrides: Record<string, string> = {}
+    const overrides: Record<string, unknown> = {}
     if (!activeMode) return { args, overrides }
 
     if (quickPresetKey) {
       args.push(quickPresetKey)
       const qp = activeMode.quick_presets.find((p) => p.key === quickPresetKey)
       if (qp) {
-        for (const [k, v] of Object.entries(qp.overrides)) overrides[k] = stringifyValue(v)
+        Object.assign(overrides, preserveOverrideTypes ? qp.overrides : stringifyOverrides(qp.overrides))
       }
     }
 
@@ -410,11 +411,10 @@ export default function DynamicSubmitForm({
         if (value === undefined || value === '' || value === null) continue
         const key = resolveMapsTo(field.maps_to, values)
         if (!key) continue
-        overrides[key] = stringifyValue(
-          field.type === 'multiselect' && Array.isArray(value)
-            ? value.map((item) => rawOptionValue(field, item))
-            : rawOptionValue(field, value)
-        )
+        const rawValue = field.type === 'multiselect' && Array.isArray(value)
+          ? value.map((item) => rawOptionValue(field, item))
+          : rawOptionValue(field, value)
+        overrides[key] = preserveOverrideTypes ? rawValue : stringifyValue(rawValue)
       } else if (field.type === 'select' || field.type === 'radio') {
         if (typeof value === 'string' && value) args.push(value)
       } else if (field.type === 'multiselect' && Array.isArray(value)) {
@@ -435,7 +435,7 @@ export default function DynamicSubmitForm({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!activeMode) return
+    if (!activeMode || !canSubmit) return
 
     if (isMatrix) {
       if (
@@ -452,7 +452,9 @@ export default function DynamicSubmitForm({
           cluster: basics.cluster,
           pipeline: basics.pipeline,
           args,
-          config_overrides: mergeMatrixConfigOverrides(selectedPipeline.overrides, overrides),
+          config_overrides: preserveOverrideTypes
+            ? overrides
+            : mergeMatrixConfigOverrides(selectedPipeline.overrides, overrides),
           verify_hearth_target: matrixClusterValid !== undefined,
           matrix_mode_id: activeMode.id,
           selected_pipeline_key: selectedPipeline.key,
@@ -610,18 +612,31 @@ export default function DynamicSubmitForm({
     }
     if (!isMatrix) return toYamlPreview(buildSingleJobPreview(shared))
     if (!selectedPipeline) return ''
+    const matrixOverrides = preserveOverrideTypes
+      ? { ...selectedPipeline.overrides, ...overrides }
+      : shared.configOverrides
     return toYamlPreview(
       buildMatrixJobPreviews({
         ...shared,
+        configOverrides: matrixOverrides,
+        secretRefs: isRhaiisCpt ? projectAdapter?.matrixSecretRefs : undefined,
         models: activeMatrixRows.map(({ model, workloads }) => {
-          const modelOverrides = stringifyOverrides(model.overrides || {})
+          const modelOverrides = preserveOverrideTypes ? (model.overrides || {}) : stringifyOverrides(model.overrides || {})
+          const overridesWithWorkloads = projectAdapter?.applyMatrixWorkloads
+            ? projectAdapter.applyMatrixWorkloads(modelOverrides, workloads)
+            : modelOverrides
+          const launch = isRhaiisCpt
+            ? projectAdapter?.buildMatrixLaunchPreview?.(model, basics.cluster, values, {
+                ...matrixOverrides,
+                ...overridesWithWorkloads,
+              })
+            : undefined
           return {
             key: model.key,
-            overrides: projectAdapter?.applyMatrixWorkloads
-              ? projectAdapter.applyMatrixWorkloads(modelOverrides, workloads)
-              : modelOverrides,
-            gpuCount: model?.tp ?? derived.gpuCount,
+            overrides: overridesWithWorkloads,
+            gpuCount: model.tp ?? derived.gpuCount,
             workloads,
+            ...launch,
           }
         }),
         workloads: selectedWorkloads,

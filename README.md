@@ -119,6 +119,17 @@ startup, the Control Center also backfills the indexed CPT group key for
 existing rows; CPT list pages then load one page of groups and the detail view
 loads only the selected group.
 
+To keep CPT history synchronized while the Fournos UI is still used for
+submissions, provide `FOURNOS_ARCHIVE_DATABASE_URL` through a deployment secret
+and set `FOURNOS_CPT_ARCHIVE_SYNC_INTERVAL_SECONDS` (for example, `300`). The
+backend imports CPT history on startup and repeats at the configured interval.
+A value of `0` disables the sync. The minimum interval is 60 seconds. It imports CPT submissions
+and linked job history. A version corrected in Control Center applies to the whole run, including models
+imported later. On first sync, an existing local label that differs from Fournos
+is retained as a local correction. If several local labels disagree and their
+origin is ambiguous, the importer skips that run and logs its ID. Set its
+version in Control Center to resume sync for that run.
+
 For ongoing capture, configure Control Center's `FOURNOS_NAMESPACE` to the
 same namespace used by the Fournos UI deployment. The watcher performs an
 initial sync, watches job changes, and periodically re-syncs the namespace.
@@ -129,8 +140,10 @@ CPT read access uses the existing `fournos_jobs` and
 stable `cpt_group_id` from each record's CPT dimensions. The startup migration
 backfills that key for existing deployments.
 
-New submissions use the Fournos operator's configured TTL unless
-`FOURNOS_DEFAULT_JOB_TTL` is explicitly set. Priority defaults to `manual`,
+Single-job submissions and each job in a CPT batch default to a TTL of
+12 hours after completion. Set `FOURNOS_DEFAULT_JOB_TTL` to change the TTL
+or leave it empty to use the Fournos operator's retention policy.
+Priority defaults to `manual`,
 including CPT submissions; the requester can select another configured
 priority in the form.
 
@@ -194,7 +207,7 @@ default.
 | `FORGE_GITHUB_REF` | `main` | Forge ref used for repository content discovery |
 | `GITHUB_SYNC_INTERVAL_SECONDS` | `3600` | Background Forge metadata refresh interval |
 | `FOURNOS_DEFAULT_PIPELINES` | Built-in list | Fallback comma-separated pipeline names |
-| `FOURNOS_DEFAULT_JOB_TTL` | Unset | Optional TTL override; when unset, Fournos applies its configured default |
+| `FOURNOS_DEFAULT_JOB_TTL` | `12h` | TTL after completion for single jobs and CPT jobs. An empty value delegates retention to Fournos. |
 | `WORK_ITEM_ALLOWED_HOSTS` | Empty | Comma-separated Jira hosts allowed for read-only run associations |
 | `WORK_ITEM_JIRA_BASE_URL` | Optional | HTTPS Jira base URL used to expand keys such as `PROJECT-123`; no credentials are stored or used |
 | `BILLING_CSV_STORAGE_PATH` | `./billing_csvs` | Billing report storage directory |

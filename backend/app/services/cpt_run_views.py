@@ -9,6 +9,8 @@ from datetime import datetime, timezone
 from typing import Any
 from uuid import uuid4
 
+from app.services.rhaiis_submission import cpt_model_preset
+
 
 ACTIVE = {"Submitting", "Pending", "Resolving", "Admitted", "Running"}
 FAILED = {"Failed", "Not submitted"}
@@ -39,6 +41,9 @@ def _fields(metadata: dict[str, Any]) -> tuple[str, ...]:
         _text(metadata.get("engine_version")),
         _text(metadata.get("fournos_pipeline")),
     )
+
+
+LOCAL_VERSION_OVERRIDE_KEY = "version_label_edited_in_control_center"
 
 
 def _group_id(fields: tuple[str, ...]) -> str:
@@ -92,6 +97,26 @@ def _job_metadata(job: Any) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
+def _model_variant_key(metadata: dict[str, Any]) -> str:
+    key = _text(metadata.get("model_key")) or _text(metadata.get("model_preset"))
+    label = _text(metadata.get("model_name"))
+    # The old dashboard archive stores the bare preset as model_key and
+    # the complete CPT variant as its model name.
+    if (
+        metadata.get("project") == "rhaiis"
+        and "/" not in key
+        and "/" in label
+        and cpt_model_preset(label) == key
+    ):
+        return label
+    return key
+
+
+def _ordered_profiles(profiles: set[str]) -> list[str]:
+    priority = {profile: index for index, profile in enumerate(PROFILE_ORDER)}
+    return sorted(profiles, key=lambda profile: (priority.get(profile, len(priority)), profile))
+
+
 def build_new_cpt_attempt(
     source_job: Any,
     spec: dict[str, Any],
@@ -111,6 +136,7 @@ def build_new_cpt_attempt(
         return None, {}
 
     metadata = dict(source_metadata)
+    metadata.pop(LOCAL_VERSION_OVERRIDE_KEY, None)
     metadata["started_at"] = _utc(now or datetime.now(timezone.utc)).isoformat()
     metadata["owner"] = owner
     metadata["cluster"] = _text(spec.get("cluster")) or metadata.get("cluster", "")
@@ -147,13 +173,18 @@ def build_new_cpt_attempt(
         if version:
             metadata["version_label"] = version
 
-        model_key = _text(metadata.get("model_key"))
-        if model_key in old_args:
-            model_index = old_args.index(model_key)
-            if model_index < len(args) and _text(args[model_index]):
-                metadata["model_key"] = _text(args[model_index])
-                if metadata["model_key"] != model_key:
-                    metadata["model_name"] = metadata["model_key"]
+        model_key = _model_variant_key(metadata)
+        preset = cpt_model_preset(model_key)
+        original_arg = model_key if model_key in old_args else preset
+        if original_arg in old_args:
+            model_index = old_args.index(original_arg)
+            if model_index < len(args):
+                edited_arg = _text(args[model_index])
+                if edited_arg and edited_arg not in {model_key, preset}:
+                    model_key = edited_arg
+                    metadata["model_name"] = model_key
+        metadata["model_key"] = model_key
+        metadata["model_preset"] = cpt_model_preset(model_key)
 
         engine = _text(metadata.get("engine"))
         if engine in old_args:
@@ -214,8 +245,7 @@ def build_cpt_run_groups(jobs: list[Any]) -> list[dict[str, Any]]:
             if not isinstance(workloads, list):
                 workloads = []
             model_key = (
-                _text(metadata.get("model_key"))
-                or _text(metadata.get("model_preset"))
+                _model_variant_key(metadata)
                 or _text(getattr(job, "preset", ""))
                 or _job_name(job)
             )
@@ -239,22 +269,28 @@ def build_cpt_run_groups(jobs: list[Any]) -> list[dict[str, Any]]:
                 "run_started_at": _text(metadata.get("started_at")),
             })
 
-        models_by_key: dict[str, list[dict[str, Any]]] = defaultdict(list)
-        for entry in entries:
-            models_by_key[entry["model_key"] or entry["job_name"] or entry["run_id"]].append(entry)
+        if fields[0] == "rhaiis":
+            variants_by_preset: dict[str, set[str]] = defaultdict(set)
+            for entry in entries:
+                key = entry["model_key"]
+                if "/" in key:
+                    variants_by_preset[cpt_model_preset(key)].add(key)
+            for entry in entries:
+                matches = variants_by_preset.get(entry["model_key"], set())
+                # An old row may have only a preset, with no variant label.
+                # Reuse its history when the variant can be identified safely.
+                if len(matches) == 1:
+                    entry["model_key"] = next(iter(matches))
 
-        discovered_profiles = {
+        models_by_key: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        entries_by_run: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for entry in entries:
+            models_by_key[entry["model_key"] or entry["run_id"]].append(entry)
+            entries_by_run[entry["run_id"]].append(entry)
+
+        all_profiles = _ordered_profiles({
             profile for entry in entries for profile in entry["workloads"]
-        }
-        profile_priority = {
-            profile: index for index, profile in enumerate(PROFILE_ORDER)
-        }
-        all_profiles = sorted(
-            discovered_profiles,
-            key=lambda profile: (
-                profile_priority.get(profile, len(profile_priority)), profile
-            ),
-        )
+        })
         models: list[dict[str, Any]] = []
         latest_cells: list[dict[str, Any]] = []
         for model_key, attempts in models_by_key.items():
@@ -287,7 +323,8 @@ def build_cpt_run_groups(jobs: list[Any]) -> list[dict[str, Any]]:
         run_summaries: list[dict[str, Any]] = []
         for run_id, run_jobs in jobs_by_run.items():
             run_jobs.sort(key=lambda job: _utc(getattr(job, "created_at", None)), reverse=True)
-            run_statuses = [_status(job) for job in run_jobs]
+            run_entries = entries_by_run[run_id]
+            run_statuses = [entry["status"] for entry in run_entries]
             run_metadata = _job_metadata(run_jobs[0])
             run_summaries.append({
                 "id": run_id,
@@ -306,13 +343,18 @@ def build_cpt_run_groups(jobs: list[Any]) -> list[dict[str, Any]]:
                 ).isoformat(),
                 "owner": _text(run_metadata.get("owner")) or _text(getattr(run_jobs[0], "owner", "")),
                 "source": _text(run_metadata.get("forge_source")) or "Unknown",
+                "profiles": _ordered_profiles({
+                    profile for entry in run_entries for profile in entry["workloads"]
+                }),
                 "jobs": [
                     {
-                        "name": _job_name(job) or None,
-                        "model": _text(_job_metadata(job).get("model_name")) or _text(_job_metadata(job).get("model_key")),
-                        "status": _status(job),
+                        "name": entry["job_name"],
+                        "model": entry["model_name"],
+                        "status": entry["status"],
+                        "workloads": entry["workloads"],
+                        "message": entry["message"],
                     }
-                    for job in run_jobs
+                    for entry in run_entries
                 ],
             })
         run_summaries.sort(key=lambda item: item["created_at"], reverse=True)

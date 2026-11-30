@@ -56,8 +56,8 @@ export default function Clusters() {
   const prevLastRefresh = useRef<string | null>(null)
 
   const { data, isLoading, isError, refetch } = useQuery({
-    queryKey: ['clusters', { activeOnly: false, includeLatestCost: true, includeGpuSummary: true }],
-    queryFn: () => clusterApi.list(false, true, true),
+    queryKey: ['clusters', { activeOnly: true, includeLatestCost: true, includeGpuSummary: true }],
+    queryFn: () => clusterApi.list(true, true, true),
   })
   const createCluster = useCreateCluster()
   const deleteCluster = useDeleteCluster()

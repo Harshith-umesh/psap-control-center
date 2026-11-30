@@ -40,7 +40,7 @@ describe('RHAIIS submission adapter', () => {
       overrides,
     })
 
-    expect(overrides[expectedKey]).toBe('4')
+    expect(overrides[expectedKey]).toBe(4)
   })
 
   it('pins Qwen3-0.6B first and sorts the remaining model options alphabetically', () => {
@@ -72,8 +72,72 @@ describe('RHAIIS submission adapter', () => {
       overrides,
     })
 
-    expect(overrides['workloads.custom.rates']).toBe('[1,32,64]')
+    expect(overrides['workloads.custom.rates']).toEqual([1, 32, 64])
     expect(overrides).not.toHaveProperty('workloads.custom.concurrencies')
+  })
+
+  it('writes selected and CPT workloads as arrays', () => {
+    const overrides: Record<string, unknown> = {}
+    adapter.augmentSubmission({
+      values: { workload: ['ci-quick', '__custom_workload__'] },
+      derived: { gpuType: 'h200', selectedModelTp: 1, tpSize: 1, gpuCount: 1 },
+      overrides,
+    })
+    expect(overrides['tests.rhaiis.workload_keys']).toEqual(['ci-quick', 'custom'])
+    expect(adapter.applyMatrixWorkloads?.(overrides, ['profile1', 'profile4'])).toEqual({
+      'tests.rhaiis.workload_keys': ['profile1', 'profile4'],
+    })
+  })
+
+  it.each([
+    ['vllm', true, 'rhaiis.engines.vllm.args.enable-prefix-caching', true],
+    ['vllm', false, 'rhaiis.engines.vllm.args.no-enable-prefix-caching', true],
+    ['sglang', true, 'rhaiis.engines.sglang.args.disable-radix-cache', false],
+    ['sglang', false, 'rhaiis.engines.sglang.args.disable-radix-cache', true],
+    ['trtllm', true, 'rhaiis.engines.trtllm.trtllm_config.kv_cache_config.enable_block_reuse', true],
+    ['trtllm', false, 'rhaiis.engines.trtllm.trtllm_config.kv_cache_config.enable_block_reuse', false],
+  ])('writes a boolean cache override for %s (enabled=%s)', (engine, enabled, key, expected) => {
+    const overrides: Record<string, unknown> = {}
+    adapter.augmentSubmission({
+      values: { engine, prefix_caching: enabled },
+      derived: { gpuType: 'h200', selectedModelTp: 1, tpSize: 1, gpuCount: 1 },
+      overrides,
+    })
+    expect(overrides).toEqual({ [key]: expected })
+  })
+
+  it('preserves typed advanced values and explicitly quoted text', () => {
+    const overrides: Record<string, unknown> = {}
+    adapter.augmentSubmission({
+      values: {
+        advanced_overrides: [
+          'tests.rhaiis.warmup: false',
+          'workloads.custom.max_seconds: 45',
+          'workloads.custom.rates: [1, 4]',
+          'rhaiis.env_vars.MY_FLAG: "false"',
+          'tests.rhaiis.version: "123"',
+        ].join('\n'),
+      },
+      derived: { gpuType: 'h200', selectedModelTp: 1, tpSize: 1, gpuCount: 1 },
+      overrides,
+    })
+    expect(overrides).toEqual({
+      'tests.rhaiis.warmup': false,
+      'workloads.custom.max_seconds': 45,
+      'workloads.custom.rates': [1, 4],
+      'rhaiis.env_vars.MY_FLAG': 'false',
+      'tests.rhaiis.version': '123',
+    })
+  })
+
+  it('normalizes legacy workload overrides from advanced settings', () => {
+    const overrides: Record<string, unknown> = {}
+    adapter.augmentSubmission({
+      values: { advanced_overrides: 'tests.rhaiis.workload_key: ["ci-quick"]' },
+      derived: { gpuType: 'h200', selectedModelTp: 1, tpSize: 1, gpuCount: 1 },
+      overrides,
+    })
+    expect(overrides).toEqual({ 'tests.rhaiis.workload_keys': ['ci-quick'] })
   })
 
   it('requires a canonical GPU type before submission', () => {
@@ -88,6 +152,26 @@ describe('RHAIIS submission adapter', () => {
 })
 
 describe('matrix override precedence', () => {
+  it('previews the Forge preset, selected image, and tensor parallel size for a CPT variant', () => {
+    const adapter = getProjectSubmitAdapter('rhaiis')!
+    const imageKey = 'rhaiis.engines.vllm.images.amd'
+    const tpKey = 'rhaiis.engines.vllm.args.tensor-parallel-size'
+    const preview = adapter.buildMatrixLaunchPreview!(
+      { key: 'gpt-oss-120b/tp4', label: 'GPT OSS 120B', tp: 4, overrides: {} },
+      'mi355x',
+      { accelerator: 'amd', engine: 'vllm', engine_version: 'vllm:test', version: 'release' },
+      { [imageKey]: 'catalog', 'tests.rhaiis.version': 'catalog', 'tests.rhaiis.workload_keys': ['profile6'] },
+    )
+
+    expect(preview.forgeArgs).toEqual(['amd', 'vllm', 'mi355x', 'gpt-oss-120b'])
+    expect(preview.overrides).toMatchObject({
+      [imageKey]: 'vllm:test',
+      [tpKey]: 4,
+      'tests.rhaiis.version': 'release',
+      'tests.rhaiis.workload_keys': ['profile6'],
+    })
+  })
+
   it('applies explicit form and advanced overrides after pipeline defaults', () => {
     expect(
       mergeMatrixConfigOverrides(
