@@ -8,6 +8,13 @@ Target `development` for feature, fix, and documentation PRs. To promote to
 admins can bypass protection for an emergency. Merge any production hotfix
 back into `development` before the next promotion.
 
+GitHub runs **Backend tests**, **Frontend tests**, and **Frontend build** on the
+proposed merge for every PR into `development`. Open the PR's **Checks** tab for live
+logs. The Actions run summary shows test counts and failed test names. Its
+**Artifacts** section provides the backend and frontend JUnit reports for 14 days.
+If `development` advances, update the PR branch and let the checks run again.
+Repository admins retain the emergency bypass.
+
 ## Workflow
 
 1. **Create a branch** from the latest `development` commit.

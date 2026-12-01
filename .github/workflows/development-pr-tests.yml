@@ -1,0 +1,85 @@
+name: Development PR tests
+
+"on":
+  pull_request:
+    branches: [development]
+    types: [opened, reopened, synchronize, edited, ready_for_review]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: development-pr-tests-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: Backend tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: backend/requirements*.txt
+      - name: Install test dependencies
+        working-directory: backend
+        run: python -m pip install -r requirements-test.txt
+      - name: Run pytest
+        working-directory: backend
+        env:
+          DATABASE_URL: sqlite+aiosqlite:///${{ runner.temp }}/control-center-tests.sqlite
+        run: python -m pytest -q --junitxml="$RUNNER_TEMP/backend-junit.xml"
+      - name: Summarize backend tests
+        if: ${{ !cancelled() }}
+        run: python3 .github/scripts/summarize-junit.py "Backend tests" "$RUNNER_TEMP/backend-junit.xml" >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload backend test report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: backend-junit
+          path: ${{ runner.temp }}/backend-junit.xml
+          retention-days: 14
+
+  frontend:
+    name: ${{ matrix.check }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [Frontend tests, Frontend build]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '20'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+      - name: Run Vitest
+        if: matrix.check == 'Frontend tests'
+        working-directory: frontend
+        run: npm test -- --reporter=default --reporter=junit --outputFile.junit="$RUNNER_TEMP/frontend-junit.xml"
+      - name: Summarize frontend tests
+        if: ${{ !cancelled() && matrix.check == 'Frontend tests' }}
+        run: python3 .github/scripts/summarize-junit.py "Frontend tests" "$RUNNER_TEMP/frontend-junit.xml" >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload frontend test report
+        if: ${{ !cancelled() && matrix.check == 'Frontend tests' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: frontend-junit
+          path: ${{ runner.temp }}/frontend-junit.xml
+          retention-days: 14
+      - name: Type-check and build the frontend
+        if: matrix.check == 'Frontend build'
+        working-directory: frontend
+        run: npm run build
