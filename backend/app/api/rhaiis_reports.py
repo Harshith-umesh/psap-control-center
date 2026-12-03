@@ -6,7 +6,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, StringConstraints
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
@@ -22,7 +22,6 @@ from app.services import rhaiis_reports as catalog
 router = APIRouter(dependencies=[Depends(require_auth)])
 NO_STORE = {"Cache-Control": "private, no-store"}
 QUEUED = {"Pending", "Resolving", "Admitted", "Queued", "Scheduled"}
-TERMINAL = {"Succeeded", "Failed", "Stopped", "Cancelled", "Canceled"}
 ReportStatus = Literal["ready", "queued", "generating", "no-report"]
 FILTER_FIELDS = ("model", "candidate", "baseline", "cluster", "accelerator")
 MODEL_KEY = "tests.rhaiis.model_key"
@@ -166,37 +165,34 @@ async def list_reports(
         raise HTTPException(422, "The end of the report date range must be after the start.")
 
     response.headers.update(NO_STORE)
+    last_sync = catalog.last_sync
+    scanned_terminal_jobs = catalog.scanned_terminal_jobs
     reports = [_published(*row) for row in await db.execute(_published_query(bucket))]
     published_jobs = {row.job for row in reports if row.job}
     forge = FournosJob.fjob_spec["executionEngine"]["forge"]
     jobs = (await db.execute(
-        select(
-            FournosJob.name, FournosJob.cluster, FournosJob.status,
+        catalog.analysis_jobs(
+            FournosJob.id, FournosJob.name, FournosJob.cluster, FournosJob.status,
             FournosJob.created_at, FournosJob.completed_at, FournosJob.config_overrides,
             FournosJob.preset, forge["args"], forge["configOverrides"],
             FournosJob.cpt_run_metadata["model_preset"].as_string(),
-        ).where(
-            FournosJob.project == "rhaiis",
-            FournosJob.is_lock.is_not(True),
-            FournosJob.trigger_type.is_distinct_from("recurring-parent"),
-            func.lower(FournosJob.config_overrides["rhaiis.agent_analysis.enabled"].as_string())
-            .in_(("true", "1")),
         )
     )).all()
     unpublished_jobs = [row for row in jobs if row.name not in published_jobs]
     presets, model_ids = await _job_model_catalog() if unpublished_jobs else ({}, {})
     for (
-        job, job_cluster, phase, requested_at, completed_at, overrides,
+        job_id, job, job_cluster, phase, requested_at, completed_at, overrides,
         stored_preset, args, forge_overrides, cpt_preset,
     ) in unpublished_jobs:
         settings_by_job = {**(forge_overrides or {}), **(overrides or {})}
-        synchronized_after_completion = (
-            completed_at and catalog.last_sync and catalog.last_sync >= catalog.utc(completed_at)
+        scan_covers_job = (
+            last_sync is not None and last_sync >= catalog.utc(completed_at)
+            if completed_at is not None else job_id in scanned_terminal_jobs
         )
         job_status: ReportStatus = "generating"
         if phase in QUEUED:
             job_status = "queued"
-        elif phase in TERMINAL and synchronized_after_completion:
+        elif phase in catalog.TERMINAL_JOB_STATUSES and scan_covers_job:
             if not include_no_report:
                 continue
             job_status = "no-report"
@@ -236,7 +232,7 @@ async def list_reports(
     offset = (page - 1) * per_page
     return ReportList(
         reports=filtered[offset:offset + per_page], total=len(filtered), facets=facets,
-        last_synced=catalog.last_sync, sync_delayed=catalog.sync_delayed,
+        last_synced=last_sync, sync_delayed=catalog.sync_delayed,
     )
 
 
