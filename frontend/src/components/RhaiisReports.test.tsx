@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter, useLocation } from 'react-router-dom'
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import RhaiisReports from './RhaiisReports'
 import { consumeReportLoginDestination, rhaiisReportsApi, type RhaiisReportEntry } from '../services/api'
 
@@ -26,6 +26,10 @@ function renderReports(authenticated: boolean, query = '?tab=reports') {
     </MemoryRouter>,
   )
 }
+
+beforeEach(() => {
+  vi.spyOn(rhaiisReportsApi, 'notes').mockResolvedValue({ notes: [], focused_note: null, has_more: false })
+})
 
 afterEach(() => vi.restoreAllMocks())
 
@@ -126,6 +130,7 @@ it('keeps the report and its HTML behind sign-in even for a direct link', () => 
   renderReports(false, `?tab=reports&report=${report.id}`)
   expect(screen.getByText('Sign in to view reports.')).toBeVisible()
   expect(get).not.toHaveBeenCalled()
+  expect(rhaiisReportsApi.notes).not.toHaveBeenCalled()
   expect(screen.queryByTitle('RHAIIS analysis report')).not.toBeInTheDocument()
 })
 
@@ -138,4 +143,57 @@ it('restores a filtered Reports destination after Google sign-in', () => {
   expect(consumeReportLoginDestination()).toBeUndefined()
   window.sessionStorage.setItem(key, 'tab=reports&report_status=ready')
   expect(consumeReportLoginDestination()).toBe('/testing?tab=reports&report_status=ready')
+})
+
+
+it('shows a linked note on an archived report, links to other reports, and posts notes', async () => {
+  const noteId = 'a050d9a7-54c3-426c-921a-5887ffff163a'
+  const otherReportId = 'b'.repeat(64)
+  const referenced = `/testing?tab=reports&report=${otherReportId}`
+  const noteReference = `${referenced}&note=56b3ec7c-ece9-4cb2-8d87-693c2d591ce0`
+  vi.spyOn(rhaiisReportsApi, 'list').mockResolvedValue({
+    reports: [], total: 0, facets: {}, last_synced: null, sync_delayed: false,
+  })
+  vi.spyOn(rhaiisReportsApi, 'get').mockResolvedValue({ ...report, has_job: false })
+  const note = {
+    id: noteId, author: 'A teammate', body: `Compare ${referenced} with ${noteReference}. <b>Literal text</b>`,
+    section: 'Throughput chart', created_at: report.timestamp, updated_at: null,
+    can_edit: false, can_delete: false,
+  }
+  vi.mocked(rhaiisReportsApi.notes).mockResolvedValue({ notes: [], focused_note: note, has_more: false })
+  const add = vi.spyOn(rhaiisReportsApi, 'addNote').mockResolvedValue(note)
+  renderReports(true, `?tab=reports&report=${report.id}&note=${noteId}`)
+
+  const article = within(await screen.findByRole('article', { name: 'Linked note by A teammate' }))
+  expect(rhaiisReportsApi.notes).toHaveBeenCalledWith(report.id, 1, noteId, expect.anything())
+  expect(article.getByText('Throughput chart')).toBeVisible()
+  expect(article.getByText(/<b>Literal text<\/b>/)).toBeVisible()
+  expect(article.getByRole('link', { name: 'Linked report' })).toHaveAttribute('href', referenced)
+  expect(article.getByRole('link', { name: 'Linked note' })).toHaveAttribute('href', noteReference)
+  expect(article.queryByRole('button', { name: 'Edit' })).toBeNull()
+  expect(article.queryByRole('button', { name: 'Delete' })).toBeNull()
+  fireEvent.click(article.getByRole('button', { name: 'Copy link' }))
+  expect(await screen.findByLabelText('Copy this note link')).toHaveValue(
+    `${window.location.origin}/testing?tab=reports&report=${report.id}&note=${noteId}`,
+  )
+
+  fireEvent.change(screen.getByLabelText('Section or chart (optional)'), { target: { value: 'Throughput' } })
+  fireEvent.change(screen.getByLabelText('Add a note'), { target: { value: 'Compare this result with the baseline.' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Post note' }))
+  await waitFor(() => expect(add).toHaveBeenCalledWith(report.id, {
+    body: 'Compare this result with the baseline.', section: 'Throughput',
+  }))
+  await waitFor(() => expect(screen.getByLabelText('Add a note')).toHaveValue(''))
+  fireEvent.click(screen.getByRole('link', { name: 'Back to reports' }))
+  expect(screen.getByLabelText('Current query')).not.toHaveTextContent('note=')
+})
+
+it('restores a valid note link after Google sign-in', () => {
+  const noteId = 'a050d9a7-54c3-426c-921a-5887ffff163a'
+  const key = 'rhaiis-report-after-login'
+  const query = `tab=reports&report=${report.id}`
+  window.sessionStorage.setItem(key, `${query}&note=${noteId}`)
+  expect(consumeReportLoginDestination()).toBe(`/testing?${query}&note=${noteId}`)
+  window.sessionStorage.setItem(key, `${query}&note=invalid`)
+  expect(consumeReportLoginDestination()).toBe(`/testing?${query}`)
 })

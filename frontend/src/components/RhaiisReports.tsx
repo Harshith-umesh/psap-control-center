@@ -3,6 +3,8 @@ import { Link, useSearchParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { Popover } from '@headlessui/react'
 import { AdjustmentsHorizontalIcon, ArrowLeftIcon, ArrowPathIcon, ChevronDownIcon } from '@heroicons/react/24/outline'
+import RhaiisReportNotes from './RhaiisReportNotes'
+import { isReportNoteId } from '../utils/rhaiisReportLinks'
 import { getPreferenceAccount } from '../stores/authStore'
 import { rhaiisReportsApi, type RhaiisReportEntry, type RhaiisReportStatus } from '../services/api'
 
@@ -46,6 +48,7 @@ export default function RhaiisReports({ authenticated }: { authenticated: boolea
   const [params, setParams] = useSearchParams()
   const get = (key: string) => params.get(`report_${key}`) || ''
   const reportId = params.get('report') || ''
+  const noteId = params.get('note')
   const viewer = getPreferenceAccount()
   const text = get('q')
   const [query, setQuery] = useState(text)
@@ -100,6 +103,7 @@ export default function RhaiisReports({ authenticated }: { authenticated: boolea
     const next = new URLSearchParams(params)
     if (id) next.set('report', id)
     else next.delete('report')
+    next.delete('note')
     return `/testing?${next.toString()}`
   }
 
@@ -138,13 +142,17 @@ export default function RhaiisReports({ authenticated }: { authenticated: boolea
               </div>
               <div className="text-sm"><SourceJob report={detail.data} /></div>
             </header>
-            <iframe
-              className="h-[75vh] min-h-[30rem] w-full rounded-xl border border-gray-200 bg-white"
-              title="RHAIIS analysis report"
-              sandbox=""
-              referrerPolicy="no-referrer"
-              src={rhaiisReportsApi.htmlUrl(reportId)}
-            />
+            <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_22rem]">
+              <iframe
+                className="h-[75vh] min-h-[30rem] w-full rounded-xl border border-gray-200 bg-white"
+                title="RHAIIS analysis report"
+                sandbox=""
+                referrerPolicy="no-referrer"
+                src={rhaiisReportsApi.htmlUrl(reportId)}
+              />
+              <RhaiisReportNotes key={`${viewer}:${reportId}`} reportId={reportId}
+                viewer={viewer} focus={isReportNoteId(noteId) ? noteId : undefined} />
+            </div>
           </>
         )}
       </section>
