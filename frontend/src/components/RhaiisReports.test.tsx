@@ -77,6 +77,37 @@ it('hides the cluster column and filter when the catalog has no cluster values',
   expect(screen.getByRole('combobox', { name: 'Accelerator' })).toBeVisible()
 })
 
+it('shows unpublished runs only on request and keeps the visibility in the URL', async () => {
+  const queued = { ...report, id: 'job:rhaiis-queued', job: 'rhaiis-queued', status: 'queued' } as const
+  const unpublished = { ...report, id: 'job:rhaiis-unpublished', job: 'rhaiis-unpublished', status: 'no-report' } as const
+  const list = vi.spyOn(rhaiisReportsApi, 'list').mockImplementation(async ({ include_no_report, status }) => {
+    const reports = status === 'no-report' ? [unpublished] : [report, queued]
+    if (include_no_report && !status) reports.push(unpublished)
+    return { reports, total: reports.length, facets: {}, last_synced: null, sync_delayed: false }
+  })
+  renderReports(true, '?tab=reports&report_q=rhaiis')
+  expect(await screen.findByText('Queued')).toBeVisible()
+  expect(screen.queryByText('No report published')).not.toBeInTheDocument()
+  expect(list).toHaveBeenLastCalledWith(expect.objectContaining({ include_no_report: 0, q: 'rhaiis' }), expect.anything())
+
+  fireEvent.click(screen.getByRole('button', { name: 'Show unpublished runs' }))
+  expect(await screen.findByRole('link', { name: 'rhaiis-unpublished' })).toBeVisible()
+  expect(screen.getByLabelText('Current query')).toHaveTextContent('report_unpublished=1')
+  expect(screen.getByLabelText('Current query')).toHaveTextContent('report_q=rhaiis')
+  expect(list).toHaveBeenLastCalledWith(expect.objectContaining({ include_no_report: 1, page: 1 }), expect.anything())
+
+  fireEvent.click(screen.getByRole('button', { name: 'Hide unpublished runs' }))
+  expect(screen.queryByRole('link', { name: 'rhaiis-unpublished' })).not.toBeInTheDocument()
+  expect(screen.getByLabelText('Current query')).not.toHaveTextContent('report_unpublished=')
+
+  fireEvent.click(screen.getByRole('button', { name: 'Filters' }))
+  fireEvent.change(screen.getByLabelText('Status'), { target: { value: 'no-report' } })
+  expect(await screen.findByRole('link', { name: 'rhaiis-unpublished' })).toBeVisible()
+  expect(list).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'no-report', include_no_report: 1 }), expect.anything())
+  fireEvent.click(screen.getByRole('button', { name: 'Hide unpublished runs' }))
+  expect(screen.getByLabelText('Current query')).not.toHaveTextContent('report_status=')
+})
+
 it('links to the internal job page from the catalog and viewer when history is missing', async () => {
   const archived = { ...report, has_job: false }
   vi.spyOn(rhaiisReportsApi, 'list').mockResolvedValue({

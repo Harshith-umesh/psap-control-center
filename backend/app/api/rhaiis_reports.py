@@ -152,6 +152,7 @@ async def list_reports(
     cluster: str = Query("", max_length=255),
     accelerator: str = Query("", max_length=512),
     status: ReportStatus | None = None,
+    include_no_report: bool = True,
     start: datetime | None = None,
     end: datetime | None = None,
     sort: Literal["newest", "oldest"] = "newest",
@@ -195,6 +196,8 @@ async def list_reports(
         if phase in QUEUED:
             job_status = "queued"
         elif phase in TERMINAL and synchronized_after_completion:
+            if not include_no_report:
+                continue
             job_status = "no-report"
         reports.append(ReportEntry(
             id=f"job:{job}", status=job_status, job=job, has_job=True,

@@ -159,6 +159,9 @@ async def test_sync_and_session_protected_report_catalog(tmp_path, monkeypatch):
                 FournosJob(name="scheduled-child", project="rhaiis", cluster="hera", status="Pending",
                            trigger_type="recurring-child", created_at=latest_date,
                            config_overrides={"rhaiis.agent_analysis.enabled": True}),
+                FournosJob(name="generating-job", project="rhaiis", cluster="hera", status="Running",
+                           created_at=latest_date,
+                           config_overrides={"rhaiis.agent_analysis.enabled": True}),
             ])
             await db.commit()
 
@@ -178,7 +181,7 @@ async def test_sync_and_session_protected_report_catalog(tmp_path, monkeypatch):
 
             client.cookies.set("session", create_session_token("viewer", "user"))
             listing = (await client.get("/reports")).json()
-            assert listing["total"] == 7
+            assert listing["total"] == 8
             by_job = {row["job"]: row for row in listing["reports"]}
             assert by_job["new-job"]["status"] == "ready"
             assert by_job["new-job"]["cluster"] == "zeus"
@@ -197,8 +200,18 @@ async def test_sync_and_session_protected_report_catalog(tmp_path, monkeypatch):
             assert "custom" not in listing["facets"]["model"]
             assert "RedHatAI/gemma-4-31B-it-FP8-block" in listing["facets"]["model"]
 
+            without_unpublished = (await client.get("/reports", params={"include_no_report": 0})).json()
+            assert without_unpublished["total"] == 6
+            assert {row["status"] for row in without_unpublished["reports"]} == {"ready", "queued", "generating"}
+            assert "RedHatAI/gemma-4-31B-it-FP8-block" not in without_unpublished["facets"]["model"]
+
+            page = (await client.get("/reports", params={"include_no_report": 0, "per_page": 1, "page": 2})).json()
+            assert page["total"] == 6
+            assert page["reports"] == without_unpublished["reports"][1:2]
+
             gemma = await client.get("/reports", params={
                 "q": "gemma", "model": "RedHatAI/gemma-4-31B-it-FP8-block", "status": "no-report",
+                "include_no_report": 1,
             })
             assert [row["job"] for row in gemma.json()["reports"]] == ["stopped-job"]
 

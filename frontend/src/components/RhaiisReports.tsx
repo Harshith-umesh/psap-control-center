@@ -60,10 +60,13 @@ export default function RhaiisReports({ authenticated }: { authenticated: boolea
   const start = dateBoundary(get('from'))
   const end = dateBoundary(get('through'), true)
   const invalidRange = Boolean(start && end && start >= end)
+  const status = get('status')
+  const showUnpublished = get('unpublished') === '1' || status === 'no-report'
   const searchFilters: Record<string, string | number> = {
     ...Object.fromEntries(facets.map(([key]) => [key, get(key)]).filter(([, value]) => value)),
     ...(query ? { q: query } : {}),
-    ...(Object.keys(statuses).includes(get('status')) ? { status: get('status') } : {}),
+    ...(Object.keys(statuses).includes(status) ? { status } : {}),
+    include_no_report: Number(showUnpublished),
     ...(start ? { start } : {}),
     ...(end ? { end } : {}),
     sort: get('sort') === 'oldest' ? 'oldest' : 'newest',
@@ -88,6 +91,7 @@ export default function RhaiisReports({ authenticated }: { authenticated: boolea
     const next = new URLSearchParams(params)
     if (value) next.set(`report_${key}`, value)
     else next.delete(`report_${key}`)
+    if (key === 'unpublished' && !value && status === 'no-report') next.delete('report_status')
     if (key !== 'page') next.delete('report_page')
     setParams(next, { replace })
   }
@@ -163,67 +167,72 @@ export default function RhaiisReports({ authenticated }: { authenticated: boolea
         <h2 className="text-lg font-semibold text-gray-900">RHAIIS analysis reports</h2>
         {data?.last_synced && <p className="text-xs text-gray-500">Last synced {new Date(data.last_synced).toLocaleString()}</p>}
       </div>
-      <div className="relative flex max-w-2xl items-center gap-2">
-        <label className="min-w-0 max-w-lg flex-1">
-          <span className="sr-only">Search reports</span>
-          <input type="search" maxLength={512} value={text} onChange={event => update('q', event.target.value, true)} placeholder="Model, versions, or Forge job" className={fieldClass} />
-        </label>
-        <Popover as="div" className="shrink-0">
-          <Popover.Button className={`inline-flex items-center gap-1.5 py-2 ${buttonClass}`}>
-            <AdjustmentsHorizontalIcon className="h-4 w-4" aria-hidden="true" />
-            Filters
-            {activeFilters > 0 && <span className="rounded-full bg-indigo-100 px-1.5 text-xs text-indigo-700">{activeFilters}</span>}
-            <ChevronDownIcon className="h-3.5 w-3.5" aria-hidden="true" />
-          </Popover.Button>
-          <Popover.Panel className="absolute right-0 top-full z-20 mt-2 max-h-[65vh] w-full max-w-md overflow-y-auto rounded-xl border border-gray-200 bg-white p-4 shadow-lg">
-            <div className="grid gap-3 sm:grid-cols-2">
-              {facets.map(([key, label]) => {
-                const options = new Set([...(data?.facets[key] ?? []), get(key)].filter(Boolean))
-                if (data && (key === 'cluster' || key === 'accelerator') && options.size === 0) return null
-                return (
-                  <label key={key} className="min-w-0 text-sm font-medium text-gray-700">
-                    <span className="mb-1 block">{label}</span>
-                    <select aria-label={label} className={fieldClass} value={get(key)} onChange={event => update(key, event.target.value)}>
-                      <option value="">Any</option>
-                      {[...options].map(value => <option key={value} value={value}>{value}</option>)}
-                    </select>
-                  </label>
-                )
-              })}
-              <label className="text-sm font-medium text-gray-700">
-                <span className="mb-1 block">Status</span>
-                <select aria-label="Status" className={fieldClass} value={get('status')} onChange={event => update('status', event.target.value)}>
-                  <option value="">All statuses</option>
-                  {Object.entries(statuses).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
-                </select>
-              </label>
-              {([['from', 'From date'], ['through', 'Through date']] as const).map(([key, label]) => (
-                <label key={key} className="text-sm font-medium text-gray-700">
-                  <span className="mb-1 block">{label}</span>
-                  <input type="date" className={fieldClass} value={get(key)} onChange={event => update(key, event.target.value)} />
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="relative flex w-full max-w-2xl items-center gap-2 sm:w-auto sm:min-w-0 sm:flex-1">
+          <label className="min-w-0 flex-1">
+            <span className="sr-only">Search reports</span>
+            <input type="search" maxLength={512} value={text} onChange={event => update('q', event.target.value, true)} placeholder="Model, versions, or Forge job" className={fieldClass} />
+          </label>
+          <Popover as="div" className="shrink-0">
+            <Popover.Button className={`inline-flex items-center gap-1.5 py-2 ${buttonClass}`}>
+              <AdjustmentsHorizontalIcon className="h-4 w-4" aria-hidden="true" />
+              Filters
+              {activeFilters > 0 && <span className="rounded-full bg-indigo-100 px-1.5 text-xs text-indigo-700">{activeFilters}</span>}
+              <ChevronDownIcon className="h-3.5 w-3.5" aria-hidden="true" />
+            </Popover.Button>
+            <Popover.Panel className="absolute right-0 top-full z-20 mt-2 max-h-[65vh] w-full max-w-md overflow-y-auto rounded-xl border border-gray-200 bg-white p-4 shadow-lg">
+              <div className="grid gap-3 sm:grid-cols-2">
+                {facets.map(([key, label]) => {
+                  const options = new Set([...(data?.facets[key] ?? []), get(key)].filter(Boolean))
+                  if (data && (key === 'cluster' || key === 'accelerator') && options.size === 0) return null
+                  return (
+                    <label key={key} className="min-w-0 text-sm font-medium text-gray-700">
+                      <span className="mb-1 block">{label}</span>
+                      <select aria-label={label} className={fieldClass} value={get(key)} onChange={event => update(key, event.target.value)}>
+                        <option value="">Any</option>
+                        {[...options].map(value => <option key={value} value={value}>{value}</option>)}
+                      </select>
+                    </label>
+                  )
+                })}
+                <label className="text-sm font-medium text-gray-700">
+                  <span className="mb-1 block">Status</span>
+                  <select aria-label="Status" className={fieldClass} value={status} onChange={event => update('status', event.target.value)}>
+                    <option value="">All statuses</option>
+                    {Object.entries(statuses).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+                  </select>
                 </label>
-              ))}
-              <label className="text-sm font-medium text-gray-700">
-                <span className="mb-1 block">Sort</span>
-                <select aria-label="Sort" className={fieldClass} value={searchFilters.sort} onChange={event => update('sort', event.target.value)}>
-                  <option value="newest">Newest first</option><option value="oldest">Oldest first</option>
-                </select>
-              </label>
-              <label className="text-sm font-medium text-gray-700">
-                <span className="mb-1 block">Rows per page</span>
-                <select aria-label="Rows per page" className={fieldClass} value={pageSize} onChange={event => update('size', event.target.value)}>
-                  {[25, 50, 100].map(size => <option key={size}>{size}</option>)}
-                </select>
-              </label>
-            </div>
-            <div className="mt-4 flex flex-wrap justify-between gap-2 border-t border-gray-100 pt-3">
-              <button type="button" disabled={!activeFilters && searchFilters.sort === 'newest'} onClick={clearFilters} className={buttonClass}>Clear filters</button>
-              <button type="button" disabled={list.isFetching || invalidRange} onClick={() => { void list.refetch() }} className={`inline-flex items-center gap-1.5 ${buttonClass}`}>
-                <ArrowPathIcon className="h-4 w-4" aria-hidden="true" /> Refresh reports
-              </button>
-            </div>
-          </Popover.Panel>
-        </Popover>
+                {([['from', 'From date'], ['through', 'Through date']] as const).map(([key, label]) => (
+                  <label key={key} className="text-sm font-medium text-gray-700">
+                    <span className="mb-1 block">{label}</span>
+                    <input type="date" className={fieldClass} value={get(key)} onChange={event => update(key, event.target.value)} />
+                  </label>
+                ))}
+                <label className="text-sm font-medium text-gray-700">
+                  <span className="mb-1 block">Sort</span>
+                  <select aria-label="Sort" className={fieldClass} value={searchFilters.sort} onChange={event => update('sort', event.target.value)}>
+                    <option value="newest">Newest first</option><option value="oldest">Oldest first</option>
+                  </select>
+                </label>
+                <label className="text-sm font-medium text-gray-700">
+                  <span className="mb-1 block">Rows per page</span>
+                  <select aria-label="Rows per page" className={fieldClass} value={pageSize} onChange={event => update('size', event.target.value)}>
+                    {[25, 50, 100].map(size => <option key={size}>{size}</option>)}
+                  </select>
+                </label>
+              </div>
+              <div className="mt-4 flex flex-wrap justify-between gap-2 border-t border-gray-100 pt-3">
+                <button type="button" disabled={!activeFilters && searchFilters.sort === 'newest'} onClick={clearFilters} className={buttonClass}>Clear filters</button>
+                <button type="button" disabled={list.isFetching || invalidRange} onClick={() => { void list.refetch() }} className={`inline-flex items-center gap-1.5 ${buttonClass}`}>
+                  <ArrowPathIcon className="h-4 w-4" aria-hidden="true" /> Refresh reports
+                </button>
+              </div>
+            </Popover.Panel>
+          </Popover>
+        </div>
+        <button type="button" onClick={() => update('unpublished', showUnpublished ? '' : '1')} className={`ml-auto shrink-0 py-2 ${buttonClass}`}>
+          {showUnpublished ? 'Hide unpublished runs' : 'Show unpublished runs'}
+        </button>
       </div>
       {invalidRange && <p role="alert" className="text-sm text-red-700">Through date must be on or after the from date.</p>}
       {!invalidRange && list.isPending && <p role="status" className="text-sm text-gray-500">Loading reports…</p>}
@@ -263,7 +272,7 @@ export default function RhaiisReports({ authenticated }: { authenticated: boolea
                 ))}
               </tbody>
             </table>
-            {!data.reports.length && <p className="px-4 py-8 text-center text-sm text-gray-500">{hasFilters ? 'No reports match these filters.' : 'No reports indexed yet.'}</p>}
+            {!data.reports.length && <p className="px-4 py-8 text-center text-sm text-gray-500">{hasFilters ? 'No reports match these filters.' : 'No reports to show.'}</p>}
           </div>
           <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-gray-600">
             <div role="status">{total.toLocaleString()} {total === 1 ? 'report' : 'reports'}</div>
