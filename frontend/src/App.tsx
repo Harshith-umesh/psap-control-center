@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from 'react'
 import { isAxiosError } from 'axios'
-import { Routes, Route, Navigate, Link } from 'react-router-dom'
+import { Routes, Route, Navigate, Link, useNavigate } from 'react-router-dom'
 import Layout from './components/Layout'
 import Dashboard from './pages/Dashboard'
 import Clusters from './pages/Clusters'
@@ -14,7 +14,7 @@ import Results from './pages/Results'
 import Settings from './pages/Settings'
 import CostExplorer from './pages/CostExplorer'
 import { clearSession, getSession, isAdmin, setSession } from './stores/authStore'
-import { authApi } from './services/api'
+import { authApi, consumeReportLoginDestination } from './services/api'
 import toast from 'react-hot-toast'
 
 const OAUTH_QUERY_KEYS = [
@@ -67,6 +67,7 @@ function NotFound() {
 }
 
 function App() {
+  const navigate = useNavigate()
   const [, setAuthTick] = useState(0)
   const syncAuth = useCallback(() => setAuthTick(t => t + 1), [])
 
@@ -83,6 +84,8 @@ function App() {
         if (code && state) {
           const session = await authApi.completeGoogleLogin(code, state)
           setSession(session)
+          const reportDestination = consumeReportLoginDestination()
+          if (reportDestination) navigate(reportDestination, { replace: true })
           toast.success(`Welcome, ${session.name || session.email || session.username}`)
         } else if (oauthError) {
           toast.error('Google sign-in was cancelled or denied')

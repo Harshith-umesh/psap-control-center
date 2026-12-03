@@ -128,11 +128,15 @@ export function useResetHistoryPreference() {
   })
 }
 
-export function useFournosJob(name: string | undefined) {
+export function useFournosJob(name: string | undefined, skipNotFoundRetry = false) {
   return useQuery<FournosJobDetailResponse>({
     queryKey: ['fournos-job', name, getViewerCacheKey()],
     queryFn: () => fournosApi.getJob(name!),
     enabled: !!name,
+    ...(skipNotFoundRetry && {
+      retry: (failureCount: number, error: Error) =>
+        (error as { response?: { status?: number } }).response?.status !== 404 && failureCount < 3,
+    }),
     refetchInterval: 5000,
   })
 }

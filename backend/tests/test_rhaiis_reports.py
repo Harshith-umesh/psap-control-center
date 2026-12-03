@@ -1,0 +1,153 @@
+import base64
+import hashlib
+import json
+from datetime import datetime, timezone
+from io import BytesIO
+from types import SimpleNamespace
+
+import pytest
+from botocore.response import StreamingBody
+from fastapi import FastAPI
+from httpx import AsyncClient
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+from app.api.rhaiis_reports import router
+from app.core.auth import create_session_token
+from app.core.config import settings
+from app.core.database import get_db
+from app.models.fournos_job import FournosJob
+from app.models.rhaiis_report import RhaiisReport
+from app.services import rhaiis_reports as catalog
+
+LEGACY = b"""
+<div class="meta">
+<span><strong>Job:</strong> legacy-job</span>
+<span><strong>Model:</strong> Legacy &amp; Model</span>
+<span><strong>Versions:</strong> 3.6.0 vs 3.5.0</span>
+<span><strong>Generated:</strong> 2026-11-02 17:04 UTC</span>
+</div><script>document.body.innerHTML = 'not trusted';</script>
+"""
+
+
+class FakeS3:
+    def __init__(self):
+        self.objects = {}
+        self.header_reads = []
+
+    def get_paginator(self, operation):
+        assert operation == "list_objects_v2"
+
+        def paginate(Bucket, Prefix):
+            assert Bucket == "test-reports" and Prefix == "reports/rhaiis/"
+            for key, (html, date, _) in self.objects.items():
+                yield {"Contents": [{
+                    "Key": key, "Size": len(html), "ETag": hashlib.sha256(html).hexdigest(),
+                    "LastModified": date,
+                }]}
+
+        return SimpleNamespace(paginate=paginate)
+
+    def head_object(self, Bucket, Key):
+        self.header_reads.append(Key)
+        metadata = self.objects[Key][2]
+        return {"Metadata": {
+            catalog.METADATA_KEY: base64.urlsafe_b64encode(json.dumps(metadata).encode()).decode(),
+        } if metadata else {}}
+
+    def get_object(self, Bucket, Key, Range=None):
+        html = self.objects[Key][0]
+        return {"Body": StreamingBody(BytesIO(html), len(html))}
+
+
+@pytest.mark.asyncio
+async def test_sync_and_session_protected_report_catalog(tmp_path, monkeypatch):
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'reports.db'}")
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    s3 = FakeS3()
+    old_key = f"{catalog.PREFIX}legacy-job_analysis.html"
+    unknown_key = f"{catalog.PREFIX}older.html"
+    new_key = f"{catalog.PREFIX}new-job_analysis.html"
+    first_date = datetime(2026, 11, 3, tzinfo=timezone.utc)
+    latest_date = datetime(2026, 12, 1, tzinfo=timezone.utc)
+    s3.objects.update({
+        old_key: (LEGACY, first_date, None),
+        unknown_key: (b"<p>Old report without a header</p>", first_date, None),
+        "reports/llm-d/elsewhere.html": (b"<p>Other project</p>", latest_date, None),
+    })
+    monkeypatch.setattr(catalog, "s3_client", lambda _: s3)
+    monkeypatch.setattr(catalog, "AsyncSessionLocal", sessions)
+    monkeypatch.setattr(catalog, "last_sync", latest_date)
+    monkeypatch.setattr(settings, "RHAIIS_REPORTS_S3_BUCKET", "test-reports")
+
+    app = FastAPI()
+    app.include_router(router, prefix="/reports")
+
+    async def db_dependency():
+        async with sessions() as db:
+            yield db
+
+    app.dependency_overrides[get_db] = db_dependency
+
+    try:
+        async with engine.begin() as conn:
+            for model in (RhaiisReport, FournosJob):
+                await conn.run_sync(model.__table__.create)
+
+        async with sessions() as db:
+            db.add_all([
+                FournosJob(name="new-job", project="rhaiis", cluster="zeus", status="Succeeded",
+                           created_at=latest_date, completed_at=latest_date,
+                           config_overrides={"rhaiis.agent_analysis.enabled": True}),
+                FournosJob(name="queued-job", project="rhaiis", cluster="hera", status="Pending",
+                           created_at=latest_date,
+                           config_overrides={"rhaiis.agent_analysis.enabled": "true"}),
+                FournosJob(name="benchmark-only", project="rhaiis", cluster="hera", status="Pending",
+                           created_at=latest_date),
+            ])
+            await db.commit()
+
+        await catalog.sync_reports("test-reports", "us-east-1")
+        s3.objects[new_key] = (b"<article>New report</article>", latest_date, {
+            "job": "new-job", "model": "GLM", "candidate": "3.6.1",
+            "baseline": "3.6.0", "accelerator": "H200", "generated_at": latest_date.isoformat(),
+        })
+        await catalog.sync_reports("test-reports", "us-east-1")
+        await catalog.sync_reports("test-reports", "us-east-1")
+        assert s3.header_reads == [old_key, unknown_key, new_key]
+
+        report_id = hashlib.sha256(old_key.encode()).hexdigest()
+        async with AsyncClient(app=app, base_url="http://testserver") as client:
+            for path in ("/reports", f"/reports/{report_id}", f"/reports/{report_id}/html"):
+                assert (await client.get(path)).status_code == 401
+
+            client.cookies.set("session", create_session_token("viewer", "user"))
+            listing = (await client.get("/reports")).json()
+            assert listing["total"] == 4
+            by_job = {row["job"]: row for row in listing["reports"]}
+            assert by_job["new-job"]["status"] == "ready"
+            assert by_job["new-job"]["cluster"] == "zeus"
+            assert by_job["queued-job"]["status"] == "queued"
+            assert by_job["legacy-job"]["timestamp"] == "2026-11-02T17:04:00Z"
+            assert by_job["legacy-job"]["model"] == "Legacy & Model"
+            assert by_job[""]["timestamp_kind"] == "uploaded"
+            assert "3.5.0" in listing["facets"]["baseline"]
+
+            filtered = await client.get("/reports", params={
+                "q": "glm new-job", "model": "GLM", "candidate": "3.6.1", "baseline": "3.6.0",
+                "cluster": "zeus", "accelerator": "H200", "status": "ready",
+                "start": "2026-12-01T00:00:00Z", "end": "2026-12-02T00:00:00Z",
+            })
+            assert filtered.status_code == 200
+            assert [row["job"] for row in filtered.json()["reports"]] == ["new-job"]
+            oldest = await client.get("/reports", params={"sort": "oldest", "per_page": 1})
+            assert oldest.json()["reports"][0]["job"] == "legacy-job"
+
+            report = await client.get(f"/reports/{report_id}/html")
+            assert report.content == LEGACY
+            assert report.headers["content-type"] == "text/html; charset=utf-8"
+            assert "sandbox;" in report.headers["content-security-policy"]
+            assert "default-src 'none'" in report.headers["content-security-policy"]
+            assert report.headers["cache-control"] == "private, no-store"
+            assert (await client.get(f"/reports/{'0' * 64}/html")).status_code == 404
+    finally:
+        await engine.dispose()

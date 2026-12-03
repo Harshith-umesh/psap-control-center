@@ -5,6 +5,7 @@ import {
   PlayIcon,
   ClockIcon,
   QueueListIcon,
+  DocumentTextIcon,
   CalendarDaysIcon,
   ArrowLeftIcon,
   ArrowPathIcon,
@@ -44,6 +45,7 @@ import { buildSingleJobPreview, toYamlPreview, withVersionOverride } from '../ut
 import { workItemFromInput } from '../utils/workItems'
 import RunGroupSelector from '../components/RunGroupSelector'
 import CptJobsPanel from '../components/CptJobsPanel'
+import RhaiisReports from '../components/RhaiisReports'
 import JobNameSearch from '../components/JobNameSearch'
 import MlflowArtifactExplorer from '../components/MlflowArtifactExplorer'
 import { webLink } from '../utils/webLink'
@@ -2304,6 +2306,7 @@ export default function Testing() {
     const next = new URLSearchParams(searchParams)
     next.set('tab', tab)
     next.delete('page')
+    next.delete('report')
     setSearchParams(next)
     setPage(1)
   }
@@ -2363,12 +2366,13 @@ export default function Testing() {
         )}
       </div>
 
-      {isJobsTab && (
-        <div className="inline-flex items-center gap-2" role="tablist" aria-label="Jobs views">
+      {(isJobsTab || activeTab === 'reports') && (
+        <div className="flex flex-wrap items-center gap-2" role="tablist" aria-label="Testing views">
           {([
             { id: 'live', label: 'Live', icon: PlayIcon },
             { id: 'history', label: 'History', icon: ClockIcon },
             { id: 'queued', label: 'Queued', icon: QueueListIcon },
+            { id: 'reports', label: 'Reports', icon: DocumentTextIcon },
           ] as const).map((view) => (
             <button
               key={view.id}
@@ -2637,6 +2641,8 @@ export default function Testing() {
           <h2 className="text-lg font-semibold text-gray-900 mb-4">Submit a job</h2>
           <SubmitForm onSubmitted={() => setTab('live')} />
         </div>
+      ) : activeTab === 'reports' ? (
+        <RhaiisReports authenticated={authenticated} />
       ) : (
       <div className="card">
         {(activeTab === 'live' || activeTab === 'history') && isError && (
