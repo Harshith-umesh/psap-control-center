@@ -19,6 +19,8 @@ from app.core.config import settings
 from app.core.database import get_db
 from app.models.fournos_job import FournosJob
 from app.models.rhaiis_report import RhaiisReport
+from app.schemas.ui_schema import ProjectUiSchema
+from app.services import project_ui_schema
 from app.services import rhaiis_reports as catalog
 
 LEGACY = b"""
@@ -87,6 +89,28 @@ async def test_sync_and_session_protected_report_catalog(tmp_path, monkeypatch):
     monkeypatch.setattr(catalog, "last_sync", latest_date)
     monkeypatch.setattr(settings, "RHAIIS_REPORTS_S3_BUCKET", "test-reports")
 
+    async def get_schema(project):
+        assert project == "rhaiis"
+        return ProjectUiSchema.model_validate({
+            "schema_version": 1, "project": "rhaiis", "title": "RHAIIS",
+            "modes": [{"id": "single", "label": "Single Job", "sections": [{
+                "id": "model", "label": "Model", "fields": [{
+                    "key": "model", "type": "select", "maps_to": "tests.rhaiis.model_key",
+                    "options": [{
+                        "value": "gemma-4-31b-fp8-block",
+                        "overrides": {"tests.rhaiis.model_key": "gemma-4-31b-fp8-block"},
+                        "extra": {"hf_model_id": "RedHatAI/gemma-4-31B-it-FP8-block"},
+                    }, {
+                        "value": "gemma-4-31b-bf16",
+                        "overrides": {"tests.rhaiis.model_key": "gemma-4-31b-it"},
+                        "extra": {"hf_model_id": "google/gemma-4-31B-it"},
+                    }],
+                }],
+            }]}],
+        })
+
+    monkeypatch.setattr(project_ui_schema, "get_schema", get_schema)
+
     app = FastAPI()
     app.include_router(router, prefix="/reports")
 
@@ -108,7 +132,25 @@ async def test_sync_and_session_protected_report_catalog(tmp_path, monkeypatch):
                            config_overrides={"rhaiis.agent_analysis.enabled": True}),
                 FournosJob(name="queued-job", project="rhaiis", cluster="hera", status="Pending",
                            created_at=latest_date,
-                           config_overrides={"rhaiis.agent_analysis.enabled": "true"}),
+                           config_overrides={
+                               "rhaiis.agent_analysis.enabled": "true",
+                               "tests.rhaiis.model_key": "custom",
+                               "models.custom.name": "Qwen benchmark",
+                           },
+                           fjob_spec={"executionEngine": {"forge": {
+                               "args": ["nvidia", "vllm", "hera", "gemma-4-31b-bf16"],
+                               "configOverrides": {"models.custom.hf_model_id": "RedHatAI/Qwen3.8-27B-MXFP4"},
+                           }}}),
+                FournosJob(name="stopped-job", project="rhaiis", cluster="mi355x", status="Stopped",
+                           created_at=latest_date, completed_at=latest_date,
+                           config_overrides={"rhaiis.agent_analysis.enabled": True},
+                           fjob_spec={"executionEngine": {"forge": {
+                               "args": ["amd", "vllm", "mi355x", "gemma-4-31b-fp8-block"],
+                           }}}),
+                FournosJob(name="archived-job", project="rhaiis", cluster="mi355x", status="Failed",
+                           created_at=latest_date, completed_at=latest_date,
+                           config_overrides={"rhaiis.agent_analysis.enabled": True},
+                           preset="amd vllm mi355x gemma-4-31b-bf16"),
                 FournosJob(name="benchmark-only", project="rhaiis", cluster="hera", status="Pending",
                            created_at=latest_date),
                 FournosJob(name="template", project="rhaiis", cluster="hera", status="Recurring",
@@ -136,17 +178,29 @@ async def test_sync_and_session_protected_report_catalog(tmp_path, monkeypatch):
 
             client.cookies.set("session", create_session_token("viewer", "user"))
             listing = (await client.get("/reports")).json()
-            assert listing["total"] == 5
+            assert listing["total"] == 7
             by_job = {row["job"]: row for row in listing["reports"]}
             assert by_job["new-job"]["status"] == "ready"
             assert by_job["new-job"]["cluster"] == "zeus"
             assert by_job["queued-job"]["status"] == "queued"
+            assert by_job["queued-job"]["model"] == "RedHatAI/Qwen3.8-27B-MXFP4"
+            assert by_job["stopped-job"]["status"] == "no-report"
+            assert by_job["stopped-job"]["model"] == "RedHatAI/gemma-4-31B-it-FP8-block"
+            assert by_job["archived-job"]["model"] == "google/gemma-4-31B-it"
             assert by_job["scheduled-child"]["status"] == "queued"
+            assert by_job["scheduled-child"]["model"] == ""
             assert "template" not in by_job
             assert by_job["legacy-job"]["timestamp"] == "2026-11-02T17:04:00Z"
             assert by_job["legacy-job"]["model"] == "Legacy & Model"
             assert by_job[""]["timestamp_kind"] == "uploaded"
             assert "3.5.0" in listing["facets"]["baseline"]
+            assert "custom" not in listing["facets"]["model"]
+            assert "RedHatAI/gemma-4-31B-it-FP8-block" in listing["facets"]["model"]
+
+            gemma = await client.get("/reports", params={
+                "q": "gemma", "model": "RedHatAI/gemma-4-31B-it-FP8-block", "status": "no-report",
+            })
+            assert [row["job"] for row in gemma.json()["reports"]] == ["stopped-job"]
 
             filtered = await client.get("/reports", params={
                 "q": "glm new-job", "model": "GLM", "candidate": "3.6.1", "baseline": "3.6.0",
