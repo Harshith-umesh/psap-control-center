@@ -15,6 +15,7 @@ from app.core.config import settings
 from app.core.database import get_db
 from app.models.fournos_job import FournosJob
 from app.models.rhaiis_report import RhaiisReport
+from app.services import project_ui_schema
 from app.services import rhaiis_reports as catalog
 
 router = APIRouter(dependencies=[Depends(require_auth)])
@@ -23,6 +24,7 @@ QUEUED = {"Pending", "Resolving", "Admitted", "Queued", "Scheduled"}
 TERMINAL = {"Succeeded", "Failed", "Stopped", "Cancelled", "Canceled"}
 ReportStatus = Literal["ready", "queued", "generating", "no-report"]
 FILTER_FIELDS = ("model", "candidate", "baseline", "cluster", "accelerator")
+MODEL_KEY = "tests.rhaiis.model_key"
 
 
 class ReportEntry(BaseModel):
@@ -73,6 +75,71 @@ def _published_query(bucket: str):
     )
 
 
+def _model_text(value: object) -> str:
+    return value.strip() if isinstance(value, str) else ""
+
+
+async def _job_model_catalog() -> tuple[dict[str, str], dict[str, str]]:
+    schema = await project_ui_schema.get_schema("rhaiis")
+    presets: dict[str, str] = {}
+    model_ids: dict[str, str] = {}
+    if schema:
+        for mode in schema.modes:
+            for section in mode.sections:
+                for field in section.fields:
+                    if field.maps_to != MODEL_KEY:
+                        continue
+                    for option in field.options:
+                        key = _model_text(option.overrides.get(MODEL_KEY))
+                        if not key:
+                            continue
+                        presets[option.value] = key
+                        model_id = _model_text(option.extra.get("hf_model_id"))
+                        if model_id:
+                            model_ids[key] = model_id
+    return presets, model_ids
+
+
+def _job_model(
+    overrides: dict,
+    args: list | None,
+    stored_preset: str | None,
+    cpt_preset: str | None,
+    cluster: str | None,
+    presets: dict[str, str],
+    model_ids: dict[str, str],
+) -> str:
+    key = _model_text(overrides.get(MODEL_KEY))
+    if not key:
+        # Forge applies named presets in argument order. Archived jobs may
+        # retain the same arguments only as a space-separated preset string.
+        args = args if isinstance(args, list) and args else (stored_preset or "").split()
+        key = next(
+            (presets[arg] for arg in reversed(args) if isinstance(arg, str) and arg in presets),
+            "",
+        )
+        if not key and cpt_preset:
+            key = presets.get(cpt_preset, cpt_preset)
+        if (
+            not key and len(args) == 4
+            and args[0] in ("amd", "nvidia")
+            and args[1] in ("vllm", "sglang", "trtllm")
+            and args[2] == cluster
+        ):
+            # Older RHAIIS forms and CPT use this four-argument layout.
+            # Preserve the saved model preset if it left the Forge catalog.
+            key = _model_text(args[3])
+            if key.startswith("-") or "=" in key:
+                key = ""
+    if key == "custom":
+        return _model_text(overrides.get("models.custom.hf_model_id")) or _model_text(
+            overrides.get("models.custom.name")
+        )
+    if not key:
+        return ""
+    return _model_text(overrides.get(f"models.{key}.hf_model_id")) or model_ids.get(key, key)
+
+
 @router.get("", response_model=ReportList)
 async def list_reports(
     response: Response,
@@ -99,10 +166,13 @@ async def list_reports(
     response.headers.update(NO_STORE)
     reports = [_published(*row) for row in await db.execute(_published_query(bucket))]
     published_jobs = {row.job for row in reports if row.job}
-    jobs = await db.execute(
+    forge = FournosJob.fjob_spec["executionEngine"]["forge"]
+    jobs = (await db.execute(
         select(
             FournosJob.name, FournosJob.cluster, FournosJob.status,
             FournosJob.created_at, FournosJob.completed_at, FournosJob.config_overrides,
+            FournosJob.preset, forge["args"], forge["configOverrides"],
+            FournosJob.cpt_run_metadata["model_preset"].as_string(),
         ).where(
             FournosJob.project == "rhaiis",
             FournosJob.is_lock.is_not(True),
@@ -110,11 +180,14 @@ async def list_reports(
             func.lower(FournosJob.config_overrides["rhaiis.agent_analysis.enabled"].as_string())
             .in_(("true", "1")),
         )
-    )
-    for job, job_cluster, phase, requested_at, completed_at, overrides in jobs:
-        if job in published_jobs:
-            continue
-        settings_by_job = overrides or {}
+    )).all()
+    unpublished_jobs = [row for row in jobs if row.name not in published_jobs]
+    presets, model_ids = await _job_model_catalog() if unpublished_jobs else ({}, {})
+    for (
+        job, job_cluster, phase, requested_at, completed_at, overrides,
+        stored_preset, args, forge_overrides, cpt_preset,
+    ) in unpublished_jobs:
+        settings_by_job = {**(forge_overrides or {}), **(overrides or {})}
         synchronized_after_completion = (
             completed_at and catalog.last_sync and catalog.last_sync >= catalog.utc(completed_at)
         )
@@ -125,7 +198,9 @@ async def list_reports(
             job_status = "no-report"
         reports.append(ReportEntry(
             id=f"job:{job}", status=job_status, job=job, has_job=True,
-            model=str(settings_by_job.get("tests.rhaiis.model_key") or ""),
+            model=_job_model(
+                settings_by_job, args, stored_preset, cpt_preset, job_cluster, presets, model_ids,
+            ),
             candidate=str(settings_by_job.get("tests.rhaiis.version") or ""),
             baseline=str(settings_by_job.get("tests.rhaiis.compare_version") or ""),
             cluster=job_cluster or "",

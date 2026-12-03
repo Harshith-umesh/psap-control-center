@@ -239,7 +239,12 @@ export default function RhaiisReports({ authenticated }: { authenticated: boolea
               <tbody className="divide-y divide-gray-100">
                 {data.reports.map(report => (
                   <tr key={report.id}>
-                    <td className="px-4 py-3"><p className="font-medium text-gray-900">{report.model || 'Model unavailable'}</p><SourceJob report={report} /></td>
+                    <td className="px-4 py-3">
+                      <p className="font-medium text-gray-900">
+                        {report.model || <span title="Model not recorded">—<span className="sr-only">Model not recorded</span></span>}
+                      </p>
+                      <SourceJob report={report} />
+                    </td>
                     <td className="px-4 py-3">{report.candidate || '—'}</td>
                     <td className="px-4 py-3">{report.baseline || '—'}</td>
                     {showCluster ? (
