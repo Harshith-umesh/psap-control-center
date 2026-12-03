@@ -6,9 +6,11 @@ from io import BytesIO
 from types import SimpleNamespace
 
 import pytest
+from botocore.exceptions import ClientError
 from botocore.response import StreamingBody
 from fastapi import FastAPI
 from httpx import AsyncClient
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.api.rhaiis_reports import router
@@ -33,6 +35,8 @@ class FakeS3:
     def __init__(self):
         self.objects = {}
         self.header_reads = []
+        self.denied = set()
+        self.listing_fails = False
 
     def get_paginator(self, operation):
         assert operation == "list_objects_v2"
@@ -44,11 +48,15 @@ class FakeS3:
                     "Key": key, "Size": len(html), "ETag": hashlib.sha256(html).hexdigest(),
                     "LastModified": date,
                 }]}
+            if self.listing_fails:
+                raise ClientError({"Error": {"Code": "AccessDenied"}}, "ListObjectsV2")
 
         return SimpleNamespace(paginate=paginate)
 
     def head_object(self, Bucket, Key):
         self.header_reads.append(Key)
+        if Key in self.denied:
+            raise ClientError({"Error": {"Code": "AccessDenied"}}, "HeadObject")
         metadata = self.objects[Key][2]
         return {"Metadata": {
             catalog.METADATA_KEY: base64.urlsafe_b64encode(json.dumps(metadata).encode()).decode(),
@@ -103,6 +111,12 @@ async def test_sync_and_session_protected_report_catalog(tmp_path, monkeypatch):
                            config_overrides={"rhaiis.agent_analysis.enabled": "true"}),
                 FournosJob(name="benchmark-only", project="rhaiis", cluster="hera", status="Pending",
                            created_at=latest_date),
+                FournosJob(name="template", project="rhaiis", cluster="hera", status="Recurring",
+                           trigger_type="recurring-parent", created_at=latest_date,
+                           config_overrides={"rhaiis.agent_analysis.enabled": True}),
+                FournosJob(name="scheduled-child", project="rhaiis", cluster="hera", status="Pending",
+                           trigger_type="recurring-child", created_at=latest_date,
+                           config_overrides={"rhaiis.agent_analysis.enabled": True}),
             ])
             await db.commit()
 
@@ -122,11 +136,13 @@ async def test_sync_and_session_protected_report_catalog(tmp_path, monkeypatch):
 
             client.cookies.set("session", create_session_token("viewer", "user"))
             listing = (await client.get("/reports")).json()
-            assert listing["total"] == 4
+            assert listing["total"] == 5
             by_job = {row["job"]: row for row in listing["reports"]}
             assert by_job["new-job"]["status"] == "ready"
             assert by_job["new-job"]["cluster"] == "zeus"
             assert by_job["queued-job"]["status"] == "queued"
+            assert by_job["scheduled-child"]["status"] == "queued"
+            assert "template" not in by_job
             assert by_job["legacy-job"]["timestamp"] == "2026-11-02T17:04:00Z"
             assert by_job["legacy-job"]["model"] == "Legacy & Model"
             assert by_job[""]["timestamp_kind"] == "uploaded"
@@ -149,5 +165,45 @@ async def test_sync_and_session_protected_report_catalog(tmp_path, monkeypatch):
             assert "default-src 'none'" in report.headers["content-security-policy"]
             assert report.headers["cache-control"] == "private, no-store"
             assert (await client.get(f"/reports/{'0' * 64}/html")).status_code == 404
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_sync_keeps_readable_updates_and_reconciles_after_complete_scan(tmp_path, monkeypatch):
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'reconcile.db'}")
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    s3 = FakeS3()
+    before_key, denied_key, after_key, removed_key = (
+        f"{catalog.PREFIX}{name}.html" for name in ("before", "denied", "after", "removed")
+    )
+    report = (b"<p>Test report</p>", datetime(2026, 12, 1, tzinfo=timezone.utc), None)
+    s3.objects[removed_key] = report
+    monkeypatch.setattr(catalog, "s3_client", lambda _: s3)
+    monkeypatch.setattr(catalog, "AsyncSessionLocal", sessions)
+
+    async def indexed():
+        async with sessions() as db:
+            return set(await db.scalars(select(RhaiisReport.object_key)))
+
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(RhaiisReport.__table__.create)
+        assert await catalog.sync_reports("test-reports", "us-east-1")
+
+        s3.objects = dict.fromkeys((before_key, denied_key, after_key), report)
+        s3.listing_fails = True
+        with pytest.raises(ClientError):
+            await catalog.sync_reports("test-reports", "us-east-1")
+        assert await indexed() == {removed_key}
+
+        s3.listing_fails = False
+        s3.denied.add(denied_key)
+        assert not await catalog.sync_reports("test-reports", "us-east-1")
+        assert await indexed() == {before_key, after_key}
+
+        s3.denied.clear()
+        assert await catalog.sync_reports("test-reports", "us-east-1")
+        assert await indexed() == {before_key, denied_key, after_key}
     finally:
         await engine.dispose()

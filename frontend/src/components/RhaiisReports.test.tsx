@@ -3,7 +3,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter, useLocation } from 'react-router-dom'
 import { afterEach, expect, it, vi } from 'vitest'
 import RhaiisReports from './RhaiisReports'
-import { rhaiisReportsApi, type RhaiisReportEntry } from '../services/api'
+import { consumeReportLoginDestination, rhaiisReportsApi, type RhaiisReportEntry } from '../services/api'
 
 const report: RhaiisReportEntry = {
   id: 'a'.repeat(64), model: 'GLM', job: 'rhaiis-analysis-1', has_job: true,
@@ -96,4 +96,15 @@ it('keeps the report and its HTML behind sign-in even for a direct link', () => 
   expect(screen.getByText('Sign in to view reports.')).toBeVisible()
   expect(get).not.toHaveBeenCalled()
   expect(screen.queryByTitle('RHAIIS analysis report')).not.toBeInTheDocument()
+})
+
+it('restores a filtered Reports destination after Google sign-in', () => {
+  const key = 'rhaiis-report-after-login'
+  window.sessionStorage.setItem(key, `tab=reports&report=${report.id}&report_model=example%2Fmodel&report_baseline=3.6.0&report_page=2`)
+  expect(consumeReportLoginDestination()).toBe(`/testing?tab=reports&report=${report.id}&report_model=example%2Fmodel&report_baseline=3.6.0&report_page=2`)
+  expect(consumeReportLoginDestination()).toBeUndefined()
+  window.sessionStorage.setItem(key, 'tab=reports&report=invalid')
+  expect(consumeReportLoginDestination()).toBeUndefined()
+  window.sessionStorage.setItem(key, 'tab=reports&report_status=ready')
+  expect(consumeReportLoginDestination()).toBe('/testing?tab=reports&report_status=ready')
 })

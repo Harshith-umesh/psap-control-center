@@ -106,6 +106,7 @@ async def list_reports(
         ).where(
             FournosJob.project == "rhaiis",
             FournosJob.is_lock.is_not(True),
+            FournosJob.trigger_type.is_distinct_from("recurring-parent"),
             func.lower(FournosJob.config_overrides["rhaiis.agent_analysis.enabled"].as_string())
             .in_(("true", "1")),
         )

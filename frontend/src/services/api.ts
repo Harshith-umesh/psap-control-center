@@ -107,13 +107,23 @@ export const rhaiisReportsApi = {
 
 const reportLoginKey = 'rhaiis-report-after-login'
 
+function reportLoginQuery(query: URLSearchParams): string | undefined {
+  const reportId = query.get('report')
+  if (query.get('tab') !== 'reports' || (reportId !== null && !/^[0-9a-f]{64}$/.test(reportId))) return
+  const destination = new URLSearchParams({ tab: 'reports' })
+  if (reportId) destination.set('report', reportId)
+  for (const [key, value] of query) {
+    if (key.startsWith('report_')) destination.set(key, value)
+  }
+  return destination.toString()
+}
+
 export function consumeReportLoginDestination(): string | undefined {
   try {
-    const reportId = window.sessionStorage.getItem(reportLoginKey)
+    const storedQuery = window.sessionStorage.getItem(reportLoginKey)
     window.sessionStorage.removeItem(reportLoginKey)
-    if (reportId && /^[0-9a-f]{64}$/.test(reportId)) {
-      return `/testing?tab=reports&report=${reportId}`
-    }
+    const query = reportLoginQuery(new URLSearchParams(storedQuery || ''))
+    if (query) return `/testing?${query}`
   } catch {
     // Storage availability does not affect the sign-in session.
   }
@@ -408,16 +418,14 @@ export const authApi = {
   },
 
   loginWithGoogle: (): void => {
-    const query = new URLSearchParams(window.location.search)
-    const reportId = query.get('report')
-    if (window.location.pathname === '/testing' && query.get('tab') === 'reports' && reportId && /^[0-9a-f]{64}$/.test(reportId)) {
-      try {
-        window.sessionStorage.setItem(reportLoginKey, reportId)
-      } catch {
-        // Sign-in works without restoring the report destination.
-      }
-    } else {
-      consumeReportLoginDestination()
+    const query = window.location.pathname === '/testing'
+      ? reportLoginQuery(new URLSearchParams(window.location.search))
+      : undefined
+    try {
+      if (query) window.sessionStorage.setItem(reportLoginKey, query)
+      else window.sessionStorage.removeItem(reportLoginKey)
+    } catch {
+      // Sign-in works without restoring the report destination.
     }
     window.location.assign('/api/v1/auth/google/login')
   },

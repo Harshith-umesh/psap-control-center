@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from '@testing-library/react'
+import { act, cleanup, render, screen } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -6,7 +6,7 @@ import { fournosApi, rhaiisReportsApi } from '../services/api'
 import { clearSession, setSession } from '../stores/authStore'
 import TestingJobDetail from './TestingJobDetail'
 
-afterEach(() => { cleanup(); vi.restoreAllMocks(); clearSession() })
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); clearSession() })
 
 it.each([
   [{ name: 'demo', namespace: 'original' }, 'original'],
@@ -27,8 +27,9 @@ it.each([
 
 it('shows the linked report context on the job page when local history is missing', async () => {
   setSession({ username: 'viewer', role: 'user' })
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
   const id = 'a'.repeat(64)
-  vi.spyOn(fournosApi, 'getJob').mockRejectedValue(Object.assign(new Error(), { response: { status: 404 } }))
+  const getJob = vi.spyOn(fournosApi, 'getJob').mockRejectedValue(Object.assign(new Error(), { response: { status: 404 } }))
   vi.spyOn(rhaiisReportsApi, 'get').mockResolvedValue({
     id, job: 'demo', has_job: false, model: 'Example model', candidate: '3.6', baseline: '3.5',
     status: 'ready', cluster: '', accelerator: '', filename: 'demo_analysis.html',
@@ -42,4 +43,7 @@ it('shows the linked report context on the job page when local history is missin
   expect(await screen.findByRole('heading', { name: 'demo' })).toBeVisible()
   expect(screen.getByText('Job history is unavailable in this Control Center.')).toBeVisible()
   expect(screen.getByRole('link', { name: 'Back to report' })).toHaveAttribute('href', `/testing?tab=reports&report=${id}`)
+  await act(async () => { vi.advanceTimersByTime(10_000) })
+  expect(getJob).toHaveBeenCalledTimes(1)
+  expect(screen.getByRole('link', { name: 'Back to report' })).toBeVisible()
 })

@@ -12,8 +12,8 @@ from html.parser import HTMLParser
 
 import boto3
 from botocore.config import Config
-from botocore.exceptions import ClientError
-from sqlalchemy import select
+from botocore.exceptions import BotoCoreError, ClientError
+from sqlalchemy import delete, select, tuple_
 from sqlalchemy.dialects.postgresql import insert as postgres_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
@@ -111,24 +111,33 @@ def _text(data: dict, field: str, max_length: int = 512) -> str:
     return value.strip()[:max_length] if isinstance(value, str) else ""
 
 
-def _scan(bucket: str, region: str, indexed: dict) -> list[dict]:
+def _scan(bucket: str, region: str, indexed: dict) -> tuple[list[dict], set[str], bool]:
     client = s3_client(region)
     changed = []
+    seen = set()
+    complete = True
     paginator = client.get_paginator("list_objects_v2")
     for page in paginator.paginate(Bucket=bucket, Prefix=PREFIX):
         for obj in page.get("Contents", []):
             key = obj["Key"]
             if not key.startswith(PREFIX) or not key.lower().endswith(".html") or not obj["Size"]:
                 continue
+            seen.add(key)
             etag, uploaded_at = obj["ETag"], utc(obj["LastModified"])
             if indexed.get(key) == (etag, uploaded_at):
                 continue
             try:
                 metadata = _metadata(client, bucket, key)
             except ClientError as exc:
-                if exc.response["Error"]["Code"] in MISSING_OBJECT_CODES:
-                    continue
-                raise
+                code = exc.response["Error"]["Code"]
+                if code not in MISSING_OBJECT_CODES:
+                    logger.warning("Could not index S3 report %s (%s)", key, code)
+                    complete = False
+                continue
+            except BotoCoreError as exc:
+                logger.warning("Could not index S3 report %s (%s)", key, type(exc).__name__)
+                complete = False
+                continue
             filename = key.rsplit("/", 1)[-1]
             job_hint = filename.removesuffix("_analysis.html") if filename.endswith("_analysis.html") else ""
             changed.append({
@@ -144,19 +153,23 @@ def _scan(bucket: str, region: str, indexed: dict) -> list[dict]:
                 "baseline": _text(metadata, "baseline"),
                 "accelerator": _text(metadata, "accelerator"),
             })
-    return changed
+    return changed, seen, complete
 
 
-async def sync_reports(bucket: str, region: str) -> None:
+async def sync_reports(bucket: str, region: str) -> bool:
     async with AsyncSessionLocal() as db:
         existing = await db.execute(
             select(RhaiisReport.object_key, RhaiisReport.etag, RhaiisReport.uploaded_at)
             .where(RhaiisReport.bucket == bucket)
         )
         indexed = {key: (etag, utc(modified)) for key, etag, modified in existing}
-    changed = await asyncio.to_thread(_scan, bucket, region, indexed)
-    if not changed:
-        return
+    changed, seen, complete = await asyncio.to_thread(_scan, bucket, region, indexed)
+    # Returning from _scan means every listing page succeeded, even if some
+    # listed objects could not be read. Match the previous row version so
+    # deletion cannot remove a report refreshed by another replica.
+    missing = [(key, *indexed[key]) for key in indexed.keys() - seen]
+    if not changed and not missing:
+        return complete
 
     async with AsyncSessionLocal() as db:
         insert = postgres_insert if db.get_bind().dialect.name == "postgresql" else sqlite_insert
@@ -169,7 +182,14 @@ async def sync_reports(bucket: str, region: str) -> None:
                 set_={key: statement.excluded[key] for key in changed[0] if key not in {"id", "bucket"}},
                 where=RhaiisReport.uploaded_at <= statement.excluded.uploaded_at,
             ))
+        for offset in range(0, len(missing), 50):
+            await db.execute(delete(RhaiisReport).where(
+                RhaiisReport.bucket == bucket,
+                tuple_(RhaiisReport.object_key, RhaiisReport.etag, RhaiisReport.uploaded_at)
+                .in_(missing[offset:offset + 50]),
+            ))
         await db.commit()
+    return complete
 
 
 async def periodic_sync() -> None:
@@ -177,9 +197,10 @@ async def periodic_sync() -> None:
     while True:
         started = datetime.now(timezone.utc)
         try:
-            await sync_reports(settings.RHAIIS_REPORTS_S3_BUCKET, settings.RHAIIS_REPORTS_S3_REGION)
-            last_sync = started
-            sync_delayed = False
+            complete = await sync_reports(settings.RHAIIS_REPORTS_S3_BUCKET, settings.RHAIIS_REPORTS_S3_REGION)
+            sync_delayed = not complete
+            if complete:
+                last_sync = started
         except Exception:
             sync_delayed = True
             logger.warning("RHAIIS report index sync failed", exc_info=True)
