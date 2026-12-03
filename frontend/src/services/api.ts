@@ -1,3 +1,4 @@
+import { isReportId, isReportNoteId } from '../utils/rhaiisReportLinks'
 import axios from 'axios'
 import type {
   Cluster,
@@ -89,6 +90,26 @@ export interface RhaiisReportEntry {
   timestamp_kind: 'generated' | 'uploaded' | 'requested'
 }
 
+export interface RhaiisReportNoteBody {
+  body: string
+  section: string
+}
+
+export interface RhaiisReportNote extends RhaiisReportNoteBody {
+  id: string
+  author: string
+  created_at: string
+  updated_at: string | null
+  can_edit: boolean
+  can_delete: boolean
+}
+
+export interface RhaiisReportNotePage {
+  notes: RhaiisReportNote[]
+  focused_note: RhaiisReportNote | null
+  has_more: boolean
+}
+
 export interface RhaiisReportList {
   reports: RhaiisReportEntry[]
   total: number
@@ -97,21 +118,37 @@ export interface RhaiisReportList {
   sync_delayed: boolean
 }
 
+const reportNotesUrl = (reportId: string) => `/rhaiis/reports/${encodeURIComponent(reportId)}/notes`
+const reportNoteUrl = (reportId: string, noteId: string) => `${reportNotesUrl(reportId)}/${encodeURIComponent(noteId)}`
+
 export const rhaiisReportsApi = {
   list: async (params: Record<string, string | number>, signal?: AbortSignal): Promise<RhaiisReportList> =>
     (await api.get('/rhaiis/reports', { params, signal })).data,
   get: async (id: string, signal?: AbortSignal): Promise<RhaiisReportEntry> =>
     (await api.get(`/rhaiis/reports/${encodeURIComponent(id)}`, { signal })).data,
   htmlUrl: (id: string) => `/api/v1/rhaiis/reports/${encodeURIComponent(id)}/html`,
+  notes: async (reportId: string, page: number, focus: string | undefined, signal?: AbortSignal): Promise<RhaiisReportNotePage> =>
+    (await api.get(reportNotesUrl(reportId), { params: { page, focus }, signal })).data,
+  addNote: async (reportId: string, payload: RhaiisReportNoteBody): Promise<RhaiisReportNote> =>
+    (await api.post(reportNotesUrl(reportId), payload)).data,
+  editNote: async (reportId: string, noteId: string, payload: RhaiisReportNoteBody): Promise<RhaiisReportNote> =>
+    (await api.patch(reportNoteUrl(reportId, noteId), payload)).data,
+  deleteNote: async (reportId: string, noteId: string): Promise<void> => {
+    await api.delete(reportNoteUrl(reportId, noteId))
+  },
 }
 
 const reportLoginKey = 'rhaiis-report-after-login'
 
 function reportLoginQuery(query: URLSearchParams): string | undefined {
   const reportId = query.get('report')
-  if (query.get('tab') !== 'reports' || (reportId !== null && !/^[0-9a-f]{64}$/.test(reportId))) return
+  if (query.get('tab') !== 'reports' || (reportId !== null && !isReportId(reportId))) return
   const destination = new URLSearchParams({ tab: 'reports' })
-  if (reportId) destination.set('report', reportId)
+  if (reportId) {
+    destination.set('report', reportId)
+    const noteId = query.get('note')
+    if (isReportNoteId(noteId)) destination.set('note', noteId)
+  }
   for (const [key, value] of query) {
     if (key.startsWith('report_')) destination.set(key, value)
   }

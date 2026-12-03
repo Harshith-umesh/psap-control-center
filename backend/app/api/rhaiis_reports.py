@@ -1,10 +1,11 @@
 from datetime import datetime, timezone
-from typing import Literal
+from typing import Annotated, Literal
+from uuid import UUID, uuid4
 
 from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, StringConstraints
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.background import BackgroundTask
@@ -14,7 +15,7 @@ from app.core.auth import require_auth
 from app.core.config import settings
 from app.core.database import get_db
 from app.models.fournos_job import FournosJob
-from app.models.rhaiis_report import RhaiisReport
+from app.models.rhaiis_report import RhaiisReport, RhaiisReportNote
 from app.services import project_ui_schema
 from app.services import rhaiis_reports as catalog
 
@@ -293,3 +294,151 @@ async def get_report_html(
             "X-Content-Type-Options": "nosniff",
         },
     )
+
+
+PublishedReportId = Annotated[str, Path(pattern=r"^[0-9a-f]{64}$")]
+_NOTES_PAGE_SIZE = 25
+
+
+class ReportNoteInput(BaseModel):
+    body: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
+    section: Annotated[str, StringConstraints(strip_whitespace=True, max_length=160)] = ""
+
+
+class ReportNoteEntry(ReportNoteInput):
+    id: str
+    author: str
+    created_at: datetime
+    updated_at: datetime | None
+    can_edit: bool
+    can_delete: bool
+
+
+class ReportNoteList(BaseModel):
+    notes: list[ReportNoteEntry]
+    focused_note: ReportNoteEntry | None
+    has_more: bool
+
+
+def _note_query(report_id: str, bucket: str):
+    return select(RhaiisReportNote).where(
+        RhaiisReportNote.report_id == report_id, RhaiisReportNote.bucket == bucket,
+    )
+
+
+def _note_entry(note: RhaiisReportNote, user: dict) -> ReportNoteEntry:
+    owns_note = note.author_subject == user["subject"]
+    return ReportNoteEntry(
+        id=note.id, body=note.body, section=note.section, author=note.author_name,
+        created_at=catalog.utc(note.created_at),
+        updated_at=catalog.utc(note.updated_at) if note.updated_at else None,
+        can_edit=owns_note, can_delete=owns_note or user["role"] == "admin",
+    )
+
+
+async def _require_report(db: AsyncSession, report_id: str, bucket: str) -> None:
+    if await db.scalar(select(RhaiisReport.id).where(
+        RhaiisReport.id == report_id, RhaiisReport.bucket == bucket,
+    )) is None:
+        raise HTTPException(404, "Report not found.")
+
+
+async def _note_for_update(
+    db: AsyncSession, report_id: str, bucket: str, note_id: UUID,
+) -> RhaiisReportNote:
+    note = await db.scalar(
+        _note_query(report_id, bucket).where(RhaiisReportNote.id == str(note_id)).with_for_update()
+    )
+    if note is None:
+        raise HTTPException(404, "Note not found.")
+    return note
+
+
+@router.get("/{report_id}/notes", response_model=ReportNoteList)
+async def list_report_notes(
+    response: Response,
+    report_id: PublishedReportId,
+    page: int = Query(1, ge=1, le=100_000),
+    focus: UUID | None = None,
+    db: AsyncSession = Depends(get_db),
+    bucket: str = Depends(_bucket),
+    user: dict = Depends(require_auth),
+):
+    await _require_report(db, report_id, bucket)
+    query = _note_query(report_id, bucket)
+    rows = (await db.scalars(
+        query.order_by(RhaiisReportNote.created_at.desc(), RhaiisReportNote.id.desc())
+        .offset((page - 1) * _NOTES_PAGE_SIZE)
+        .limit(_NOTES_PAGE_SIZE + 1)
+    )).all()
+    notes = [_note_entry(row, user) for row in rows[:_NOTES_PAGE_SIZE]]
+    focused_note = None
+    if focus:
+        focus_id = str(focus)
+        focused_note = next((note for note in notes if note.id == focus_id), None)
+        if focused_note is None:
+            row = await db.scalar(query.where(RhaiisReportNote.id == focus_id))
+            focused_note = _note_entry(row, user) if row else None
+    response.headers.update(NO_STORE)
+    return ReportNoteList(
+        notes=notes, focused_note=focused_note, has_more=len(rows) > _NOTES_PAGE_SIZE,
+    )
+
+
+@router.post("/{report_id}/notes", response_model=ReportNoteEntry, status_code=201)
+async def add_report_note(
+    response: Response,
+    report_id: PublishedReportId,
+    payload: ReportNoteInput,
+    db: AsyncSession = Depends(get_db),
+    bucket: str = Depends(_bucket),
+    user: dict = Depends(require_auth),
+):
+    await _require_report(db, report_id, bucket)
+    note = RhaiisReportNote(
+        id=str(uuid4()), report_id=report_id, bucket=bucket,
+        author_subject=user["subject"], author_name=user.get("name") or user["username"],
+        created_at=datetime.now(timezone.utc), **payload.model_dump(),
+    )
+    db.add(note)
+    entry = _note_entry(note, user)
+    await db.commit()
+    response.headers.update(NO_STORE)
+    return entry
+
+
+@router.patch("/{report_id}/notes/{note_id}", response_model=ReportNoteEntry)
+async def edit_report_note(
+    response: Response,
+    report_id: PublishedReportId,
+    note_id: UUID,
+    payload: ReportNoteInput,
+    db: AsyncSession = Depends(get_db),
+    bucket: str = Depends(_bucket),
+    user: dict = Depends(require_auth),
+):
+    note = await _note_for_update(db, report_id, bucket, note_id)
+    if note.author_subject != user["subject"]:
+        raise HTTPException(403, "Only the author can edit this note.")
+    note.body, note.section = payload.body, payload.section
+    note.updated_at = datetime.now(timezone.utc)
+    entry = _note_entry(note, user)
+    await db.commit()
+    response.headers.update(NO_STORE)
+    return entry
+
+
+@router.delete("/{report_id}/notes/{note_id}", status_code=204)
+async def delete_report_note(
+    report_id: PublishedReportId,
+    note_id: UUID,
+    db: AsyncSession = Depends(get_db),
+    bucket: str = Depends(_bucket),
+    user: dict = Depends(require_auth),
+):
+    note = await _note_for_update(db, report_id, bucket, note_id)
+    if note.author_subject != user["subject"] and user["role"] != "admin":
+        raise HTTPException(403, "You do not have permission to remove this note.")
+    await db.delete(note)
+    await db.commit()
+    return Response(status_code=204, headers=NO_STORE)
