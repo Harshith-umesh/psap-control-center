@@ -542,7 +542,7 @@ export function useCptRuns(params: {
 
 export function useCptRunGroup(groupId: string) {
   return useQuery<CptRunGroup>({
-    queryKey: ['fournos-cpt-run-group', groupId],
+    queryKey: ['fournos-cpt-run-group', groupId, getViewerCacheKey()],
     queryFn: () => fournosApi.getCptRunGroup(groupId),
     enabled: !!groupId,
     refetchInterval: 10_000,

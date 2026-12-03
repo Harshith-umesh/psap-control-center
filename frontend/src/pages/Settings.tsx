@@ -18,9 +18,20 @@ import {
   useUpdateUserRole,
 } from '../hooks/useSettings'
 import { useBillingReports, useUploadBillingCsv, useDeleteBillingReport, useCostRefreshStatus } from '../hooks/useBilling'
-import { getSession } from '../stores/authStore'
+import { getSession, getViewerCacheKey, isAdmin, isAuthenticated } from '../stores/authStore'
+import ConnectedAccounts from '../components/ConnectedAccounts'
 
 export default function Settings() {
+  if (!isAuthenticated()) return <p className="p-6 text-gray-700">{getViewerCacheKey() === 'session-pending' ? 'Loading your settings…' : 'Sign in to manage your settings.'}</p>
+  return <div className="mx-auto max-w-5xl space-y-8">
+    <header><h1 className="text-2xl font-bold text-gray-900 font-display">Settings</h1>
+      <p className="mt-1 text-sm text-gray-500">Manage your account and connected identities.</p></header>
+    <ConnectedAccounts key={getViewerCacheKey()} />
+    {isAdmin() && <AdminSettings />}
+  </div>
+}
+
+function AdminSettings() {
   const { data: slackSettings, isLoading, isError, error } = useSlackSettings()
   const updateSlack = useUpdateSlackSettings()
   const testSlack = useTestSlack()
@@ -49,7 +60,7 @@ export default function Settings() {
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-2xl font-bold text-gray-900 font-display">Settings</h1>
+        <h2 className="text-xl font-bold text-gray-900 font-display">Administration</h2>
         <p className="mt-1 text-sm text-gray-500">Manage integrations and system configuration.</p>
       </div>
 

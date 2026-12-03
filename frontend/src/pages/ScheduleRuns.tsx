@@ -1,3 +1,4 @@
+import { jobOwner } from '../utils/jobOwner'
 import { useNavigate, useParams, Link } from 'react-router-dom'
 import { ArrowLeftIcon, ArrowPathIcon, PlayIcon, TrashIcon } from '@heroicons/react/24/outline'
 import clsx from 'clsx'
@@ -95,7 +96,7 @@ export default function ScheduleRuns() {
                         {run.status}
                       </span>
                     </td>
-                    <td className="px-4 py-3 text-sm text-gray-500">{run.owner || '-'}</td>
+                    <td className="px-4 py-3 text-sm text-gray-500">{jobOwner(run)}</td>
                     <td className="px-4 py-3 text-sm text-gray-500">{formatDuration(run.duration_seconds)}</td>
                     <td className="px-4 py-3 text-sm text-gray-500">
                       {run.created_at ? new Date(run.created_at).toLocaleString() : '-'}

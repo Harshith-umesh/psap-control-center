@@ -219,7 +219,7 @@ def build_new_cpt_attempt(
     return str(uuid4()), metadata
 
 
-def build_cpt_run_groups(jobs: list[Any]) -> list[dict[str, Any]]:
+def build_cpt_run_groups(jobs: list[Any], *, associate=None) -> list[dict[str, Any]]:
     """Group matrix submissions and retain the latest result per model/profile."""
     grouped: dict[tuple[str, ...], list[Any]] = defaultdict(list)
     metadata_by_job: dict[int, dict[str, Any]] = {}
@@ -251,6 +251,7 @@ def build_cpt_run_groups(jobs: list[Any]) -> list[dict[str, Any]]:
             )
             entries.append({
                 "job": job,
+                "user_association": associate(job) if associate else None,
                 "run_id": _text(getattr(job, "cpt_run_id", "")),
                 "job_name": _job_name(job) or None,
                 "model_key": model_key,
@@ -328,6 +329,7 @@ def build_cpt_run_groups(jobs: list[Any]) -> list[dict[str, Any]]:
             run_metadata = _job_metadata(run_jobs[0])
             run_summaries.append({
                 "id": run_id,
+                "user_association": run_entries[0]["user_association"],
                 "status": _aggregate(run_statuses),
                 "job_count": len(run_jobs),
                 "succeeded_jobs": sum(status == "Succeeded" for status in run_statuses),
@@ -361,6 +363,9 @@ def build_cpt_run_groups(jobs: list[Any]) -> list[dict[str, Any]]:
 
         sources = list(dict.fromkeys(entry["source"] for entry in entries))
         owners = list(dict.fromkeys(entry["owner"] for entry in entries))
+        display_owners = list(dict.fromkeys(
+            (entry["user_association"] or {}).get("display_name") or entry["owner"] for entry in entries
+        ))
         configured_count = next((
             int(entry["configured_model_count"])
             for entry in entries
@@ -402,6 +407,7 @@ def build_cpt_run_groups(jobs: list[Any]) -> list[dict[str, Any]]:
             "sources": sources,
             "source_label": sources[0] if len(sources) == 1 else f"Mixed ({len(sources)})",
             "owners": owners,
+            "owner_display_label": ", ".join(display_owners),
             "owner_label": owners[0] if len(owners) == 1 else f"Multiple ({len(owners)})",
             "latest_created_at": run_summaries[0]["created_at"] if run_summaries else "",
             "attempts": run_summaries,

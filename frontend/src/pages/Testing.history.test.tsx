@@ -190,3 +190,14 @@ describe('History table', () => {
     expect(within(older).getAllByRole('cell')[2]).toHaveTextContent('-')
   })
 })
+
+it.each(['live', 'history'] as const)('shows the SSO full name in %s with Forge fallback for unmatched jobs', (source) => {
+  const linked = { ...archived, name: 'linked', owner: 'github-handle', user_association: {
+    display_name: 'Alice Google Fullname', provider: 'github' as const, match_source: 'owner' as const, is_current_user: true,
+  } }
+  render(<MemoryRouter><JobsTable jobs={[linked, { ...archived, name: 'unmatched', owner: 'Forge Original' }]}
+    source={source} sort={{ by: 'date', dir: 'desc' }} onSort={() => {}} /></MemoryRouter>)
+  expect(screen.getByText('Alice Google Fullname')).toBeVisible()
+  expect(screen.getByText('Forge Original')).toBeVisible()
+  expect(screen.queryByText('github-handle')).not.toBeInTheDocument()
+})

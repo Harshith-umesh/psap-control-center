@@ -3,12 +3,13 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
-from fastapi import BackgroundTasks, FastAPI, HTTPException
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Request, Response
 from fastapi.testclient import TestClient
 
 from app.api import fournos, reservations
 from app.core.auth import COOKIE_NAME, create_session_token
 from app.models.fournos_job import FournosJob, FournosJobWorkItem
+from app.services.job_user_associations import AccountDirectory
 from app.schemas.fournos import CreateClusterLockRequest
 from app.schemas.reservation import ModificationRequestCreate, ReservationUpdate
 
@@ -31,6 +32,8 @@ def test_job_list_owner_is_public_and_work_items_follow_session(monkeypatch, tab
     archived.work_items = [FournosJobWorkItem(**item)]
     monkeypatch.setattr(fournos, "_get_live_jobs", AsyncMock(return_value=[live]))
     monkeypatch.setattr(fournos, "AsyncSessionLocal", MagicMock())
+    monkeypatch.setattr(fournos, "load_directory", AsyncMock(return_value=AccountDirectory([])))
+    monkeypatch.setattr(fournos.db_svc, "get_requesters_by_names", AsyncMock(return_value={}))
     monkeypatch.setattr(fournos.db_svc, "list_jobs", AsyncMock(return_value=([archived], 1)))
     monkeypatch.setattr(fournos.db_svc, "get_work_items_by_job_names",
                         AsyncMock(return_value={"test-job": [item]}))
@@ -65,6 +68,8 @@ def test_job_detail_shows_recorded_owner_and_protects_requester_data(monkeypatch
     monkeypatch.setattr(fournos.k8s, "list_pods_for_job", Mock(return_value=[]))
     monkeypatch.setattr(fournos.k8s, "list_pipelineruns_for_job", Mock(return_value=[]))
     monkeypatch.setattr(fournos, "AsyncSessionLocal", MagicMock())
+    monkeypatch.setattr(fournos, "load_directory", AsyncMock(return_value=AccountDirectory([])))
+    monkeypatch.setattr(fournos.db_svc, "get_requesters_by_names", AsyncMock(return_value={}))
     monkeypatch.setattr(fournos.db_svc, "get_job_by_name", AsyncMock(return_value=archived))
     app = FastAPI()
     app.include_router(fournos.router)
@@ -188,6 +193,8 @@ def test_recurring_lock_visibility_and_parent_classification(monkeypatch, signed
     archived_lock = FournosJob(name="hold-1", owner="Holder", status="Succeeded", fjob_spec={"lockUntil": "later"})
     archived_run = FournosJob(name="run-1", owner="Runner", status="Succeeded")
     monkeypatch.setattr(fournos, "AsyncSessionLocal", MagicMock())
+    monkeypatch.setattr(fournos, "load_directory", AsyncMock(return_value=AccountDirectory([])))
+    monkeypatch.setattr(fournos.db_svc, "get_requesters_by_names", AsyncMock(return_value={}))
     monkeypatch.setattr(fournos.db_svc, "list_jobs_by_schedule", AsyncMock(return_value=[archived_lock, archived_run]))
     app = FastAPI()
     app.include_router(fournos.router)
@@ -238,7 +245,7 @@ def test_anonymous_cpt_list_shows_owners_without_enabling_owner_filter(monkeypat
         "attempts": [{"id": "run-id", "owner": "runner"}],
     }
 
-    async def load_groups(group_ids):
+    async def load_groups(group_ids, **kwargs):
         return [group] if group["id"] in group_ids else []
 
     async def page_group_ids(_filters, _page, _per_page):
@@ -259,7 +266,7 @@ def test_anonymous_cpt_list_shows_owners_without_enabling_owner_filter(monkeypat
     request = Request({"type": "http", "headers": []})
 
     response = asyncio.run(fournos.list_cpt_runs(
-        request,
+        request, Response(),
         project="",
         version="",
         accelerator="",
@@ -278,6 +285,7 @@ def test_anonymous_cpt_list_shows_owners_without_enabling_owner_filter(monkeypat
 def test_authenticated_cpt_list_retains_owner_filter(monkeypatch):
     from starlette.requests import Request
 
+    monkeypatch.setattr(fournos, "load_directory", AsyncMock(return_value=AccountDirectory([])))
     groups = [
         {
             "id": "owned",
@@ -303,7 +311,7 @@ def test_authenticated_cpt_list_retains_owner_filter(monkeypatch):
         },
     ]
 
-    async def load_groups(group_ids):
+    async def load_groups(group_ids, **kwargs):
         return [group for group in groups if group["id"] in group_ids]
 
     async def page_group_ids(filters, _page, _per_page):
@@ -326,7 +334,7 @@ def test_authenticated_cpt_list_retains_owner_filter(monkeypatch):
     request = Request({"type": "http", "headers": []})
 
     response = asyncio.run(fournos.list_cpt_runs(
-        request,
+        request, Response(),
         project="",
         version="",
         accelerator="",
@@ -348,11 +356,11 @@ def test_public_cpt_detail_shows_owners(monkeypatch):
         "attempts": [{"id": "run-id", "owner": "runner"}],
     }
 
-    async def load_groups(group_ids):
+    async def load_groups(group_ids, **kwargs):
         return [group] if group["id"] in group_ids else []
 
     monkeypatch.setattr(fournos, "_load_cpt_run_groups", load_groups)
-    response = asyncio.run(fournos.get_cpt_run_group("group-id"))
+    response = asyncio.run(fournos.get_cpt_run_group("group-id", Request({"type": "http", "headers": []}), Response()))
 
     assert response["owners"] == ["runner"]
     assert response["owner_label"] == "runner"

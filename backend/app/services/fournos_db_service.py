@@ -419,6 +419,16 @@ async def get_requester_subjects_by_names(
     }
 
 
+async def get_requesters_by_names(session: AsyncSession, names: Sequence[str]) -> dict[str, dict]:
+    if not names:
+        return {}
+    result = await session.execute(select(
+        FournosJob.name, FournosJob.requester_subject, FournosJob.requester_name,
+    ).where(FournosJob.name.in_(names)))
+    return {name: {"subject": subject, "name": display_name}
+            for name, subject, display_name in result.all() if subject}
+
+
 async def list_jobs(
     session: AsyncSession,
     *,
@@ -427,6 +437,7 @@ async def list_jobs(
     status: Optional[str] = None,
     owner: Optional[str] = None,
     requester_subject: Optional[str] = None,
+    requester_owner_aliases: Optional[Sequence[str]] = None,
     query: Optional[str] = None,
     identity: Optional[str] = None,
     failure_outcome: Optional[str] = None,
@@ -459,7 +470,13 @@ async def list_jobs(
     if owner:
         filters.append(FournosJob.owner == owner)
     if requester_subject:
-        filters.append(FournosJob.requester_subject == requester_subject)
+        filters.append(or_(
+            FournosJob.requester_subject == requester_subject,
+            and_(
+                func.coalesce(FournosJob.requester_subject, "") == "",
+                func.lower(func.trim(FournosJob.owner)).in_(requester_owner_aliases or []),
+            ),
+        ))
     if query:
         filters.append(
             _text_search_expression(

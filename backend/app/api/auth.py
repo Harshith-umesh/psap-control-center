@@ -26,6 +26,8 @@ from app.core.auth import (
 from app.core.config import settings
 from app.core.database import get_db
 from app.models.user import User
+from app.models.user_identity import UserIdentity
+from app.services.user_identity import bind_google_identity
 from app.models.user_preference import UserPreference
 from app.services.user_preference_service import save_preference
 from app.utils.logger import create_logger
@@ -299,8 +301,14 @@ async def google_callback(
         for item in settings.GOOGLE_ADMIN_EMAILS.split(",")
         if item.strip()
     }
-    result = await db.execute(select(User).where(User.email == email))
+    subject = f"google:{claims['sub']}"
+    result = await db.execute(select(User).join(UserIdentity, UserIdentity.user_id == User.id).where(
+        UserIdentity.subject == subject
+    ))
     persisted_user = result.scalar_one_or_none()
+    if persisted_user is None:
+        result = await db.execute(select(User).where(User.email == email))
+        persisted_user = result.scalar_one_or_none()
     if persisted_user is None:
         persisted_user = User(
             username=email,
@@ -314,7 +322,9 @@ async def google_callback(
         # The database role is authoritative after the first sign-in. This
         # lets admins manage access without editing deployment configuration.
         persisted_user.username = email
+        persisted_user.email = email
         persisted_user.full_name = claims.get("name") or persisted_user.full_name
+    await bind_google_identity(db, subject, persisted_user)
     await db.commit()
 
     if not persisted_user.is_active:

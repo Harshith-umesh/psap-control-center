@@ -482,6 +482,27 @@ export const authApi = {
   },
 }
 
+export type AccountProvider = 'github' | 'slack'
+export interface AccountConnection {
+  provider: AccountProvider
+  username: string
+  name: string
+  workspace_id: string
+  connected_at: string
+}
+
+export const accountConnectionsApi = {
+  list: async (): Promise<{ user_display_name?: string; connections: AccountConnection[]; available: Record<AccountProvider, boolean> }> => {
+    const { data } = await api.get('/auth/connections')
+    return data
+  },
+  connect: async (provider: AccountProvider): Promise<{ url: string }> => {
+    const { data } = await api.post(`/auth/connections/${provider}/connect`)
+    return data
+  },
+  disconnect: async (provider: AccountProvider): Promise<void> => { await api.delete(`/auth/connections/${provider}`) },
+}
+
 export interface SlackSettings {
   webhook_url_masked: string | null
   enabled: boolean

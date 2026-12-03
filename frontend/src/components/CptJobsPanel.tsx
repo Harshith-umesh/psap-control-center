@@ -1,3 +1,4 @@
+import { jobOwner } from '../utils/jobOwner'
 import { useMemo, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { ArrowPathIcon, StopIcon } from '@heroicons/react/24/outline'
@@ -66,7 +67,7 @@ function CptSubmissionDetails({ attempt }: { attempt: CptRunAttempt }) {
       <p className="text-sm text-gray-600">
         {attempt.succeeded_jobs}/{attempt.job_count} jobs passed · {attempt.failed_jobs} failed or not submitted · {attempt.stopped_jobs} stopped
       </p>
-      <p className="text-xs text-gray-500">{attempt.owner || 'Unknown owner'} · Forge source {attempt.source || 'unknown'}</p>
+      <p className="text-xs text-gray-500">{jobOwner(attempt, 'Unknown owner')} · Forge source {attempt.source || 'unknown'}</p>
       <p className="text-xs text-gray-500">Each requested profile shows its FournosJob status. Open the job to inspect a failure.</p>
       <div className="overflow-x-auto rounded-lg border border-gray-200">
         <table className="min-w-full divide-y divide-gray-200 text-left">
@@ -232,7 +233,7 @@ export function CptRunGroupDetails({
                   <td className="px-3 py-2.5 text-xs text-gray-600">{attempt.model_names.join(', ') || '-'}</td>
                   <td className="px-3 py-2.5 text-xs text-gray-600">{attempt.succeeded_jobs} passed · {attempt.failed_jobs} failed · {attempt.stopped_jobs} stopped / {attempt.job_count}</td>
                   <td className="px-3 py-2.5"><Status value={attempt.status} /></td>
-                  <td className="px-3 py-2.5 text-xs text-gray-600">{attempt.owner || '-'}</td>
+                  <td className="px-3 py-2.5 text-xs text-gray-600">{jobOwner(attempt)}</td>
                   <td className="space-x-3 whitespace-nowrap px-3 py-2.5 text-xs font-medium">
                     <Link to={cptGroupHref(group.id, attempt.id)} className="text-indigo-600 hover:underline">
                       View submission
@@ -315,7 +316,7 @@ export default function CptJobsPanel() {
               <div><dt className="text-xs font-medium uppercase text-gray-400">Engine image version</dt><dd className="mt-1 break-all font-mono text-xs text-gray-700">{group.engine_version || '-'}</dd></div>
               <div><dt className="text-xs font-medium uppercase text-gray-400">Forge execution pipeline</dt><dd className="mt-1 text-gray-700">{group.fournos_pipeline || '-'}</dd></div>
               <div><dt className="text-xs font-medium uppercase text-gray-400">Forge source(s)</dt><dd className="mt-1 break-all font-mono text-xs text-gray-700">{group.sources.join(', ') || '-'}</dd></div>
-              <div><dt className="text-xs font-medium uppercase text-gray-400">Owner(s)</dt><dd className="mt-1 text-gray-700">{group.owner_label || '-'}</dd></div>
+              <div><dt className="text-xs font-medium uppercase text-gray-400">Owner(s)</dt><dd className="mt-1 text-gray-700">{group.owner_display_label || group.owner_label || '-'}</dd></div>
               <div><dt className="text-xs font-medium uppercase text-gray-400">Submissions</dt><dd className="mt-1 text-gray-700">{group.attempt_count}</dd></div>
               <div><dt className="text-xs font-medium uppercase text-gray-400">Latest submission</dt><dd className="mt-1 text-gray-700">{group.latest_created_at ? new Date(group.latest_created_at).toLocaleString() : '-'}</dd></div>
             </dl>
@@ -423,7 +424,7 @@ export default function CptJobsPanel() {
                   </td>
                   <td className="px-3 py-3 text-sm text-gray-700">{group.attempt_count}</td>
                   <td className="min-w-36 px-3 py-3 text-sm text-gray-600">{group.latest_created_at ? new Date(group.latest_created_at).toLocaleString() : '-'}</td>
-                  <td className="px-3 py-3 text-sm text-gray-700">{group.owner_label}</td>
+                  <td className="px-3 py-3 text-sm text-gray-700">{group.owner_display_label || group.owner_label}</td>
                 </tr>
               )
             }) : !isError ? (

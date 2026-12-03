@@ -1,3 +1,4 @@
+import { jobOwner } from '../utils/jobOwner'
 import { ArrowPathIcon, QueueListIcon } from '@heroicons/react/24/outline'
 import clsx from 'clsx'
 import { Link } from 'react-router-dom'
@@ -33,7 +34,7 @@ function JobRow({ job, label, tone }: { job: FournosJobSummary; label: string; t
           {job.name}
         </Link>
         <p className="mt-0.5 break-words text-xs text-gray-500">
-          {[job.project, job.owner, gpu].filter(Boolean).join(' · ') || 'Job details unavailable'}
+          {[job.project, jobOwner(job, ''), gpu].filter(Boolean).join(' · ') || 'Job details unavailable'}
         </p>
         {detail && <p className="mt-0.5 break-words text-xs text-gray-500">{detail}</p>}
       </div>
