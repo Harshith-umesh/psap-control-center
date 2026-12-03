@@ -47,3 +47,16 @@ it('shows the linked report context on the job page when local history is missin
   expect(getJob).toHaveBeenCalledTimes(1)
   expect(screen.getByRole('link', { name: 'Back to report' })).toBeVisible()
 })
+
+it('shows the associated SSO full name in job details', async () => {
+  vi.spyOn(fournosApi, 'getJob').mockResolvedValue({
+    job: { metadata: { name: 'demo' }, source: 'history', status: { phase: 'Succeeded' }, spec: { owner: 'github-handle' },
+      user_association: { display_name: 'Alice Google Fullname', provider: 'github', match_source: 'owner', is_current_user: false } },
+    pods: [], stages: [], forge_info: { project: 'demo', args: [], config_overrides: {} },
+  })
+  render(<QueryClientProvider client={new QueryClient()}><MemoryRouter initialEntries={['/testing/jobs/demo']}>
+    <Routes><Route path="/testing/jobs/:name" element={<TestingJobDetail />} /></Routes>
+  </MemoryRouter></QueryClientProvider>)
+  const label = await screen.findByText('Owner')
+  expect(label.nextElementSibling).toHaveTextContent('Alice Google Fullname')
+})

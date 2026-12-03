@@ -41,6 +41,15 @@ class Settings(BaseSettings):
     GOOGLE_ALLOWED_DOMAIN: Optional[str] = None
     GOOGLE_ADMIN_EMAILS: str = ""
 
+    # Optional account linking for job attribution, independent of CC sign-in.
+    GITHUB_OAUTH_CLIENT_ID: str = ""
+    GITHUB_OAUTH_CLIENT_SECRET: str = ""
+    GITHUB_OAUTH_REDIRECT_URI: str = ""
+    SLACK_OAUTH_CLIENT_ID: str = ""
+    SLACK_OAUTH_CLIENT_SECRET: str = ""
+    SLACK_OAUTH_REDIRECT_URI: str = ""
+    JOB_OWNER_SLACK_WORKSPACE: str = ""
+
     HEARTH_ENABLED: bool = True
     HEARTH_NAMESPACE: str = "hearth"
     HEARTH_KUBECONFIG_PATH: Optional[str] = None

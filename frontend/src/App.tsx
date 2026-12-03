@@ -131,7 +131,7 @@ function App() {
         <Route path="testing/schedules/:name/runs" element={<ScheduleRuns />} />
         <Route path="results" element={<Results />} />
         <Route path="cost-explorer" element={isAdmin() ? <CostExplorer /> : <Navigate to="/dashboard" replace />} />
-        <Route path="settings" element={isAdmin() ? <Settings /> : <Navigate to="/dashboard" replace />} />
+        <Route path="settings" element={<Settings />} />
         <Route path="*" element={<NotFound />} />
       </Route>
     </Routes>

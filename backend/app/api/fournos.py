@@ -83,6 +83,7 @@ from app.services import slot_hold_service as slot_holds
 from app.schemas.ui_schema import ProjectUiSchemaResponse, UiPipeline
 from app.services import fournos_db_service as db_svc
 from app.services import cpt_run_views
+from app.services.job_user_associations import AccountDirectory, load_directory
 from app.services.job_name_search import compile_job_name_pattern
 from app.services import rhaiis_inference_logs, rhaiis_submission
 from app.services import fournos_k8s_client as k8s
@@ -326,25 +327,66 @@ def _live_job_requester_subject(job: dict) -> str:
     return str(annotations.get(REQUESTER_SUBJECT_ANNOTATION, ""))
 
 
+def _live_user_association(job: dict, directory: AccountDirectory, viewer: dict):
+    annotations = job.get("metadata", {}).get("annotations", {}) or {}
+    return directory.association(
+        owner=job.get("spec", {}).get("owner", ""),
+        requester_subject=_live_job_requester_subject(job),
+        requester_name=annotations.get(REQUESTER_NAME_ANNOTATION, ""), viewer=viewer,
+    )
+
+
+async def _association_context(request: Request):
+    viewer = get_current_user(request)
+    if viewer is None:
+        return None, AccountDirectory([])
+    async with AsyncSessionLocal() as session:
+        return viewer, await load_directory(session, viewer)
+
+
+def _db_user_association(job, directory: AccountDirectory, viewer: dict):
+    return directory.association(owner=job.owner, requester_subject=getattr(job, "requester_subject", ""),
+                                 requester_name=getattr(job, "requester_name", ""), viewer=viewer)
+
+
+async def _restore_recorded_requesters(session, jobs: list[dict]) -> list[dict]:
+    names = set()
+    for job in jobs:
+        if not _live_job_requester_subject(job):
+            metadata = job.get("metadata", {})
+            names.add(metadata.get("name", ""))
+            names.add((metadata.get("labels", {}) or {}).get(k8s.LABEL_RECURRING_PARENT, ""))
+    names.discard("")
+    if not names:
+        return jobs
+    subjects = await db_svc.get_requesters_by_names(session, sorted(names))
+    return [_inherit_live_requester(job, subjects) for job in jobs]
+
+
 def _inherit_live_requester(
     job: dict,
-    parent_subjects: dict[str, str],
+    parent_subjects: dict[str, str | dict],
 ) -> dict:
-    """Resolve recurring children whose operator-created metadata has no annotations."""
+    """Resolve a recorded job/parent requester without changing the original CR."""
     if _live_job_requester_subject(job):
         return job
     metadata = job.get("metadata", {}) or {}
     parent_name = (metadata.get("labels", {}) or {}).get(
         k8s.LABEL_RECURRING_PARENT, ""
     )
-    parent_subject = parent_subjects.get(parent_name, "")
+    parent_subject = parent_subjects.get(metadata.get("name", ""), "") or parent_subjects.get(parent_name, "")
     if not parent_subject:
         return job
 
     resolved_job = dict(job)
     resolved_metadata = dict(metadata)
     resolved_annotations = dict(resolved_metadata.get("annotations", {}) or {})
-    resolved_annotations[REQUESTER_SUBJECT_ANNOTATION] = parent_subject
+    if isinstance(parent_subject, dict):
+        resolved_annotations[REQUESTER_SUBJECT_ANNOTATION] = parent_subject["subject"]
+        if parent_subject.get("name"):
+            resolved_annotations[REQUESTER_NAME_ANNOTATION] = parent_subject["name"]
+    else:
+        resolved_annotations[REQUESTER_SUBJECT_ANNOTATION] = parent_subject
     resolved_metadata["annotations"] = resolved_annotations
     resolved_job["metadata"] = resolved_metadata
     return resolved_job
@@ -824,31 +866,20 @@ async def list_jobs(
     requester_subject = _requester_subject_for_scope(
         requester_scope, current_user
     )
+    directory = AccountDirectory([])
+    if current_user is not None:
+        async with AsyncSessionLocal() as session:
+            directory = await load_directory(session, current_user)
     if tab == "live":
         jobs = await _get_live_jobs()
+        if current_user is not None:
+            async with AsyncSessionLocal() as session:
+                jobs = await _restore_recorded_requesters(session, jobs)
         if requester_subject:
-            missing_parent_names = {
-                (job.get("metadata", {}).get("labels", {}) or {}).get(
-                    k8s.LABEL_RECURRING_PARENT, ""
-                )
-                for job in jobs
-                if not _live_job_requester_subject(job)
-            }
-            missing_parent_names.discard("")
-            if missing_parent_names:
-                async with AsyncSessionLocal() as session:
-                    archived_parent_subjects = (
-                        await db_svc.get_requester_subjects_by_names(
-                            session, sorted(missing_parent_names)
-                        )
-                    )
-                jobs = [
-                    _inherit_live_requester(job, archived_parent_subjects)
-                    for job in jobs
-                ]
             jobs = [
                 job for job in jobs
-                if _live_job_requester_subject(job) == requester_subject
+                if directory.matches(requester_subject, job.get("spec", {}).get("owner", ""),
+                                     _live_job_requester_subject(job))
             ]
         if project:
             jobs = [
@@ -897,6 +928,9 @@ async def list_jobs(
             )
             for j in jobs
         ]
+        if current_user is not None:
+            for summary, job in zip(summaries, jobs):
+                summary["user_association"] = _live_user_association(job, directory, current_user)
         key_fn = _live_sort_key(sort_by)
         summaries.sort(key=key_fn, reverse=(sort_dir == "desc"))
         total = len(summaries)
@@ -914,6 +948,7 @@ async def list_jobs(
                 status=status or None,
                 owner=(owner or None) if current_user is not None else None,
                 requester_subject=requester_subject,
+                requester_owner_aliases=directory.aliases_for(requester_subject) if requester_subject else None,
                 query=q.strip() or None,
                 identity=identity.strip() or None,
                 failure_outcome=failure_outcome.strip() or None,
@@ -934,6 +969,9 @@ async def list_jobs(
         summaries = [
             _db_job_to_summary(j, signed_in=current_user is not None) for j in db_jobs
         ]
+        if current_user is not None:
+            for summary, job in zip(summaries, db_jobs):
+                summary["user_association"] = _db_user_association(job, directory, current_user)
 
     return {
         "jobs": summaries,
@@ -1287,7 +1325,14 @@ async def update_job_work_items(
 async def get_job(job_name: str, request: Request, response: Response):
     response.headers["Cache-Control"] = "private, no-store"
     current_user = get_current_user(request)
+    directory = AccountDirectory([])
+    if current_user is not None:
+        async with AsyncSessionLocal() as session:
+            directory = await load_directory(session, current_user)
     job = await asyncio.to_thread(k8s.get_fournos_job, job_name)
+    if job and current_user is not None:
+        async with AsyncSessionLocal() as session:
+            job, = await _restore_recorded_requesters(session, [job])
 
     pods = []
     stages = []
@@ -1395,6 +1440,11 @@ async def get_job(job_name: str, request: Request, response: Response):
                 "duration_seconds": None,
                 "mlflow_url": (archived.mlflow_url if archived else "") or live_run_url(job),
                 "ci_artifacts_url": "",
+                "user_association": (
+                    _db_user_association(archived, directory, current_user)
+                    if current_user and archived and archived.requester_subject
+                    else _live_user_association(job, directory, current_user) if current_user else None
+                ),
             },
             "pods": pods,
             "stages": stages,
@@ -1457,6 +1507,7 @@ async def get_job(job_name: str, request: Request, response: Response):
     return {
         "job": {
             **fjob,
+            "user_association": _db_user_association(db_job, directory, current_user) if current_user else None,
             "metadata": _public_job_metadata(fjob.get("metadata", {})),
             "spec": _public_job_spec(
                 fjob.get("spec", {}), include_lock_owner=current_user is not None, archived_lock=db_job.is_lock
@@ -2214,7 +2265,7 @@ async def submit_job(req: SubmitJobRequest, user=Depends(require_auth)):
 
 # ─── routes: matrix/CPT tracking ────────────────────────────────────────
 
-async def _load_cpt_run_groups(group_ids: list[str]) -> list[dict[str, Any]]:
+async def _load_cpt_run_groups(group_ids: list[str], *, directory=None, viewer=None) -> list[dict[str, Any]]:
     """Build CPT views for a bounded set of indexed group IDs."""
     if not group_ids:
         return []
@@ -2254,7 +2305,9 @@ async def _load_cpt_run_groups(group_ids: list[str]) -> list[dict[str, Any]]:
             stop_requested_at=archived.stop_requested_at,
             cpt_stop_message=archived.stop_message,
         ))
-    groups = cpt_run_views.build_cpt_run_groups(jobs)
+    groups = cpt_run_views.build_cpt_run_groups(
+        jobs, associate=(lambda job: _db_user_association(job, directory, viewer)) if viewer else None
+    )
     legacy_groups = [
         group for group in groups
         if group["project"] == "rhaiis" and group["configured_model_count"] is None
@@ -2361,6 +2414,7 @@ async def _page_cpt_group_ids(
 @router.get("/cpt-runs")
 async def list_cpt_runs(
     request: Request,
+    response: Response,
     project: str = Query("", max_length=255),
     version: str = Query("", max_length=128),
     accelerator: str = Query("", max_length=100),
@@ -2370,7 +2424,9 @@ async def list_cpt_runs(
     page: int = Query(1, ge=1),
     per_page: int = Query(25, ge=1, le=100),
 ):
-    can_filter_owner = get_current_user(request) is not None
+    viewer, directory = await _association_context(request)
+    response.headers["Cache-Control"] = "private, no-store"
+    can_filter_owner = viewer is not None
     effective_owner = owner if can_filter_owner else ""
     filters = {
         "project": project,
@@ -2384,7 +2440,7 @@ async def list_cpt_runs(
         filters, page, per_page
     )
 
-    groups = await _load_cpt_run_groups(group_ids)
+    groups = await _load_cpt_run_groups(group_ids, directory=directory, viewer=viewer)
     matching = cpt_run_views.filter_cpt_run_groups(
         groups,
         project=project,
@@ -2413,8 +2469,10 @@ async def list_cpt_runs(
 
 
 @router.get("/cpt-runs/{group_id}")
-async def get_cpt_run_group(group_id: str):
-    groups = await _load_cpt_run_groups([group_id])
+async def get_cpt_run_group(group_id: str, request: Request, response: Response):
+    response.headers["Cache-Control"] = "private, no-store"
+    viewer, directory = await _association_context(request)
+    groups = await _load_cpt_run_groups([group_id], directory=directory, viewer=viewer)
     group = next((item for item in groups if item["id"] == group_id), None)
     if group is None:
         raise HTTPException(404, "CPT run group not found")
@@ -3325,13 +3383,18 @@ def _recurring_job_to_response(
 @router.get("/recurring-jobs", response_model=List[RecurringJobResponse])
 async def list_recurring_jobs(request: Request, response: Response, cluster: str = Query("")):
     response.headers["Cache-Control"] = "private, no-store"
-    include_lock_owner = get_current_user(request) is not None
+    viewer, directory = await _association_context(request)
+    include_lock_owner = viewer is not None
     jobs = await asyncio.to_thread(k8s.list_recurring_jobs)
+    if viewer:
+        async with AsyncSessionLocal() as session:
+            jobs = await _restore_recorded_requesters(session, jobs)
     if cluster:
         jobs = [j for j in jobs if j.get("spec", {}).get("cluster") == cluster]
     return _sort_latest(
         [
-            _recurring_job_to_response(j, include_lock_owner=include_lock_owner)
+            {**_recurring_job_to_response(j, include_lock_owner=include_lock_owner),
+             "user_association": _live_user_association(j, directory, viewer) if viewer else None}
             for j in jobs
         ],
         "last_scheduled_time",
@@ -3352,7 +3415,8 @@ async def recurring_job_children(name: str, request: Request, response: Response
     Schedules tab.
     """
     response.headers["Cache-Control"] = "private, no-store"
-    include_lock_owner = get_current_user(request) is not None
+    viewer, directory = await _association_context(request)
+    include_lock_owner = viewer is not None
     async with AsyncSessionLocal() as session:
         jobs = await db_svc.list_jobs_by_schedule(session, name)
     return [
@@ -3360,6 +3424,7 @@ async def recurring_job_children(name: str, request: Request, response: Response
             "name": j.name,
             "status": j.status,
             "owner": _archived_job_owner(j, include_lock_owner=include_lock_owner),
+            "user_association": _db_user_association(j, directory, viewer) if viewer else None,
             "trigger_type": j.trigger_type or "recurring",
             "duration_seconds": j.duration_seconds,
             "mlflow_url": j.mlflow_url or "",
@@ -3416,11 +3481,13 @@ def _cluster_lock_to_response(job: dict, *, include_owner: bool = True) -> dict:
 @router.get("/cluster-locks", response_model=List[ClusterLockResponse])
 async def list_cluster_locks(request: Request, response: Response, cluster: str = Query("")):
     response.headers["Cache-Control"] = "private, no-store"
-    include_owner = get_current_user(request) is not None
+    viewer, directory = await _association_context(request)
+    include_owner = viewer is not None
     locks = await asyncio.to_thread(k8s.list_cluster_locks, None, cluster or None)
     return _sort_latest(
         [
-            _cluster_lock_to_response(j, include_owner=include_owner)
+            {**_cluster_lock_to_response(j, include_owner=include_owner),
+             "user_association": _live_user_association(j, directory, viewer) if viewer else None}
             for j in locks
         ],
         "scheduled_start_time",
@@ -3487,7 +3554,8 @@ async def cluster_overview(
     tabs.
     """
     response.headers["Cache-Control"] = "private, no-store"
-    include_owner = get_current_user(request) is not None
+    viewer, directory = await _association_context(request)
+    include_owner = viewer is not None
     zone = None
     if calendar_date:
         try:
@@ -3505,18 +3573,22 @@ async def cluster_overview(
         as_of = datetime.now(timezone.utc)
         jobs = [job for job in all_jobs if job.get("spec", {}).get("cluster") == cluster]
         recurring = [
-            _recurring_job_to_response(
+            {**_recurring_job_to_response(
                 job, include_lock_owner=include_owner, as_of=as_of, calendar_date=calendar_date,
                 calendar_view=calendar_view, zone=zone,
-            )
+            ), "user_association": _live_user_association(job, directory, viewer) if viewer else None}
             for job in jobs if job.get("spec", {}).get("schedule")
         ]
         locks = [job for job in jobs if k8s.is_cluster_lock(job.get("spec", {}))]
         return as_of, _visible_live_jobs(jobs), recurring, locks
 
     as_of, current, recurring_rows, locks = await asyncio.to_thread(read_activity)
+    if viewer:
+        async with AsyncSessionLocal() as session:
+            current = await _restore_recorded_requesters(session, current)
     current_summaries = [
-        _live_job_to_summary(j) for j in current
+        {**_live_job_to_summary(j), "user_association": _live_user_association(j, directory, viewer) if viewer else None}
+        for j in current
     ]
     await _attach_live_job_progress(current_summaries)
 
@@ -3527,7 +3599,8 @@ async def cluster_overview(
         "recurring_jobs": _sort_latest(recurring_rows, "last_scheduled_time", "created_at"),
         "locks": _sort_latest(
             [
-                _cluster_lock_to_response(j, include_owner=include_owner)
+                {**_cluster_lock_to_response(j, include_owner=include_owner),
+                 "user_association": _live_user_association(j, directory, viewer) if viewer else None}
                 for j in locks
             ],
             "scheduled_start_time",

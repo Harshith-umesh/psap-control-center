@@ -1,3 +1,4 @@
+import { jobOwner } from '../utils/jobOwner'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import clsx from 'clsx'
 import { ChevronLeftIcon, ChevronRightIcon, PlayIcon, XMarkIcon } from '@heroicons/react/24/outline'
@@ -126,7 +127,7 @@ function occupancyForDay(overview: ClusterOverview | undefined, y: number, m: nu
   }
   for (const lock of overview?.locks ?? []) {
     if (isTerminalPhase(lock.phase)) continue
-    const label = `lock-${lock.owner || 'unknown'}-${lock.reason || lock.name}`
+    const label = `lock-${jobOwner(lock, 'unknown')}-${lock.reason || lock.name}`
     const untilMs = lock.lock_until ? new Date(lock.lock_until).getTime() : null
     if (untilMs === null) {
       // No fixed end — held indefinitely, so just mark the single moment it
@@ -173,7 +174,7 @@ function occupancyForDay(overview: ClusterOverview | undefined, y: number, m: nu
     // One combined label — time range, reason, owner — shown once at the
     // run's start row instead of repeating (or splitting across) every
     // slot it spans.
-    const rangeLabel = `${formatSlotRange(firstIdx, lastIdx)} \u00b7 ${lock.reason || lock.name} \u00b7 ${lock.owner || 'unknown'}`
+    const rangeLabel = `${formatSlotRange(firstIdx, lastIdx)} \u00b7 ${lock.reason || lock.name} \u00b7 ${jobOwner(lock, 'unknown')}`
     for (let idx = firstIdx; idx <= lastIdx; idx++) {
       const { hour, minute } = slotStart(idx)
       add(hour, minute, {

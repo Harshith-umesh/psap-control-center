@@ -200,6 +200,13 @@ oc get route psap-control-center
 curl -k https://control-center.<apps-domain>/api/v1/health
 ```
 
+## Google SSO and account linking
+
+Follow the [SSO and account-linking setup guide](../docs/ACCOUNT_OAUTH.md) to
+register Google, GitHub and Slack applications against the HTTPS frontend Route,
+load their credentials from a backend Secret, and verify job attribution. Slack
+requires its own OAuth app credentials; the notification webhook is separate.
+
 ## Hearth/Management-Cluster Permissions
 
 The Hearth connection is also the Kubernetes connection used by the Testing

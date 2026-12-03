@@ -483,7 +483,15 @@ export interface SnapshotPeriod {
 
 // ─── Fournos Testing Tab ──────────────────────────────────────────────
 
+export interface JobUserAssociation {
+  display_name: string
+  provider: 'control-center' | 'github' | 'slack'
+  match_source: 'requester' | 'owner'
+  is_current_user: boolean
+}
+
 export interface FournosJobSummary {
+  user_association?: JobUserAssociation | null
   name: string
   project: string
   preset: string
@@ -697,6 +705,7 @@ export interface ForgeExecutionProvenance {
 
 export interface FournosJobDetailResponse {
   job: {
+    user_association?: JobUserAssociation | null
     metadata: Record<string, unknown>
     spec: Record<string, unknown>
     status: Record<string, unknown>
@@ -733,6 +742,7 @@ export interface FournosJobEvent {
 // See docs on fournos/fournos/handlers/lifecycle.py + execution.py.
 
 export interface RecurringJob {
+  user_association?: JobUserAssociation | null
   name: string
   project: string
   cluster: string
@@ -750,6 +760,7 @@ export interface RecurringJob {
 }
 
 export interface ScheduleChildJob {
+  user_association?: JobUserAssociation | null
   name: string
   owner: string
   status: string
@@ -763,6 +774,7 @@ export interface ScheduleChildJob {
 export type ScheduleRun = ScheduleChildJob
 
 export interface ClusterLock {
+  user_association?: JobUserAssociation | null
   name: string
   cluster: string
   owner: string
@@ -969,6 +981,7 @@ export interface CptRunModel {
 }
 
 export interface CptRunAttempt {
+  user_association?: JobUserAssociation | null
   id: string
   status: string
   job_count: number
@@ -1010,6 +1023,7 @@ export interface CptRunGroup {
   source_label: string
   owners: string[]
   owner_label: string
+  owner_display_label?: string
   latest_created_at: string
   attempts: CptRunAttempt[]
   active_jobs: string[]

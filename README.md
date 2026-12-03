@@ -227,6 +227,7 @@ default.
 | -------- | ----------- |
 | [Architecture](docs/ARCHITECTURE.md) | System design, data model, API surface, deployment topology |
 | [User Guide](docs/USER_GUIDE.md) | How to use the application |
+| [SSO and Account Linking](docs/ACCOUNT_OAUTH.md) | Google sign-in, GitHub/Slack OAuth setup, and job name association |
 | [Contributing](docs/CONTRIBUTING.md) | Branch workflow, code standards, PR process |
 | [Troubleshooting](docs/TROUBLESHOOTING.md) | Common issues and solutions |
 | [OCP Deployment](deploy/README.md) | Step-by-step OpenShift deployment guide |

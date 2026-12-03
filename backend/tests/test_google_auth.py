@@ -181,8 +181,17 @@ def test_google_callback_creates_user_session(monkeypatch):
         async def execute(self, _query):
             return FakeResult()
 
+        async def flush(self):
+            self.added.id = "user-id"
+
+        async def get(self, model, subject):
+            return None
+
         def add(self, user):
-            self.added = user
+            if isinstance(user, auth_api.User):
+                self.added = user
+            else:
+                self.identity = user
 
         async def commit(self):
             return None
@@ -211,3 +220,5 @@ def test_google_callback_creates_user_session(monkeypatch):
     assert any(cookie.startswith(f"{auth_api.OAUTH_STATE_COOKIE}=") for cookie in cookies)
     assert db.added.email == "admin@example.com"
     assert db.added.is_admin is True
+    assert db.identity.subject == "google:12345"
+    assert db.identity.user_id == db.added.id

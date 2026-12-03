@@ -429,9 +429,9 @@ export default function Layout() {
         {admin && (
           <>
             <li><SidebarPageLink name="Cost Explorer" href="/cost-explorer" icon={CurrencyDollarIcon} onNavigate={onNavigate} /></li>
-            <li><SidebarPageLink name="Settings" href="/settings" icon={Cog6ToothIcon} onNavigate={onNavigate} /></li>
           </>
         )}
+        {authed && <li><SidebarPageLink name="Settings" href="/settings" icon={Cog6ToothIcon} onNavigate={onNavigate} /></li>}
       </ul>
     )
   }
@@ -592,10 +592,10 @@ export default function Layout() {
               <div className="hidden lg:block lg:h-6 lg:w-px lg:bg-white/10" />
               {authed ? (
                 <div className="flex items-center gap-3">
-                  <span className="flex items-center gap-1.5 text-sm text-gray-300">
+                  <Link to="/settings" aria-label="Your settings" className="flex items-center gap-1.5 text-sm text-gray-300 hover:text-white">
                     <LockClosedIcon className="h-4 w-4 text-green-400" />
                     <span className="hidden sm:inline font-medium">{getDisplayName()}</span>
-                  </span>
+                  </Link>
                   <button
                     onClick={handleLogout}
                     className="rounded-lg border border-white/20 px-3 py-1.5 text-xs font-medium text-gray-300 hover:bg-white/10 transition-colors"

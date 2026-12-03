@@ -38,7 +38,15 @@ class ArtifactPreview(BaseModel):
     text: str
 
 
+class JobUserAssociation(BaseModel):
+    display_name: str
+    provider: Literal["control-center", "github", "slack"]
+    match_source: Literal["requester", "owner"]
+    is_current_user: bool = False
+
+
 class FournosJobSummary(BaseModel):
+    user_association: Optional[JobUserAssociation] = None
     name: str
     project: str = ""
     preset: str = ""
@@ -79,6 +87,7 @@ class FournosJobSummary(BaseModel):
 
 
 class FournosJobDetail(BaseModel):
+    user_association: Optional[JobUserAssociation] = None
     metadata: Dict[str, Any] = Field(default_factory=dict)
     spec: Dict[str, Any] = Field(default_factory=dict)
     status: Dict[str, Any] = Field(default_factory=dict)
@@ -550,6 +559,7 @@ class EditJobSubmitRequest(BaseModel):
 # fournos.dev/recurring-parent label pointing back at this job's name.
 
 class RecurringJobResponse(BaseModel):
+    user_association: Optional[JobUserAssociation] = None
     name: str
     project: str = ""
     cluster: str = ""
@@ -567,6 +577,7 @@ class RecurringJobResponse(BaseModel):
 
 
 class ScheduleChildJobResponse(BaseModel):
+    user_association: Optional[JobUserAssociation] = None
     name: str
     owner: str = ""
     status: str = "Pending"
@@ -585,6 +596,7 @@ class ScheduleChildJobResponse(BaseModel):
 # spec.scheduledStartTime every other FournosJob supports.
 
 class ClusterLockResponse(BaseModel):
+    user_association: Optional[JobUserAssociation] = None
     name: str
     cluster: str = ""
     owner: str = ""
