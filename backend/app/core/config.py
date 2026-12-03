@@ -60,6 +60,11 @@ class Settings(BaseSettings):
     FOURNOS_ARCHIVE_DATABASE_URL: Optional[str] = None
     FOURNOS_CPT_ARCHIVE_SYNC_INTERVAL_SECONDS: int = 0
 
+    # Read-only catalog for Forge RHAIIS agent-analysis reports.
+    RHAIIS_REPORTS_S3_BUCKET: str = ""
+    RHAIIS_REPORTS_S3_REGION: str = "us-east-1"
+    RHAIIS_REPORTS_SYNC_SECONDS: int = 60
+
     # Tekton CRD settings
     TEKTON_API_GROUP: str = "tekton.dev"
     TEKTON_API_VERSION: str = "v1"

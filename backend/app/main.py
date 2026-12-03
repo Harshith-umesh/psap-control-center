@@ -223,6 +223,9 @@ async def lifespan(app: FastAPI):
         logger.warning(f"Fournos watcher failed to start: {e}")
 
     tasks = [status_task, refresh_task, github_sync_task]
+    if settings.RHAIIS_REPORTS_S3_BUCKET:
+        from app.services.rhaiis_reports import periodic_sync
+        tasks.append(asyncio.create_task(periodic_sync()))
     if settings.FOURNOS_CPT_ARCHIVE_SYNC_INTERVAL_SECONDS > 0:
         if settings.FOURNOS_ARCHIVE_DATABASE_URL:
             from app.services.fournos_history_backfill import periodic_cpt_archive_sync

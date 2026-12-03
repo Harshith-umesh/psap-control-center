@@ -72,6 +72,63 @@ export interface PanelParams {
   known_changed_at?: string | null
 }
 
+export type RhaiisReportStatus = 'ready' | 'queued' | 'generating' | 'no-report'
+
+export interface RhaiisReportEntry {
+  id: string
+  status: RhaiisReportStatus
+  job: string
+  has_job: boolean
+  model: string
+  candidate: string
+  baseline: string
+  cluster: string
+  accelerator: string
+  filename: string
+  timestamp: string
+  timestamp_kind: 'generated' | 'uploaded' | 'requested'
+}
+
+export interface RhaiisReportList {
+  reports: RhaiisReportEntry[]
+  total: number
+  facets: Record<string, string[]>
+  last_synced: string | null
+  sync_delayed: boolean
+}
+
+export const rhaiisReportsApi = {
+  list: async (params: Record<string, string | number>, signal?: AbortSignal): Promise<RhaiisReportList> =>
+    (await api.get('/rhaiis/reports', { params, signal })).data,
+  get: async (id: string, signal?: AbortSignal): Promise<RhaiisReportEntry> =>
+    (await api.get(`/rhaiis/reports/${encodeURIComponent(id)}`, { signal })).data,
+  htmlUrl: (id: string) => `/api/v1/rhaiis/reports/${encodeURIComponent(id)}/html`,
+}
+
+const reportLoginKey = 'rhaiis-report-after-login'
+
+function reportLoginQuery(query: URLSearchParams): string | undefined {
+  const reportId = query.get('report')
+  if (query.get('tab') !== 'reports' || (reportId !== null && !/^[0-9a-f]{64}$/.test(reportId))) return
+  const destination = new URLSearchParams({ tab: 'reports' })
+  if (reportId) destination.set('report', reportId)
+  for (const [key, value] of query) {
+    if (key.startsWith('report_')) destination.set(key, value)
+  }
+  return destination.toString()
+}
+
+export function consumeReportLoginDestination(): string | undefined {
+  try {
+    const storedQuery = window.sessionStorage.getItem(reportLoginKey)
+    window.sessionStorage.removeItem(reportLoginKey)
+    const query = reportLoginQuery(new URLSearchParams(storedQuery || ''))
+    if (query) return `/testing?${query}`
+  } catch {
+    // Storage availability does not affect the sign-in session.
+  }
+}
+
 export const clusterApi = {
   list: async (activeOnly = false, includeLatestCost = false, includeGpuSummary = false): Promise<ClusterListResponse> => {
     const { data } = await api.get('/clusters', {
@@ -361,6 +418,15 @@ export const authApi = {
   },
 
   loginWithGoogle: (): void => {
+    const query = window.location.pathname === '/testing'
+      ? reportLoginQuery(new URLSearchParams(window.location.search))
+      : undefined
+    try {
+      if (query) window.sessionStorage.setItem(reportLoginKey, query)
+      else window.sessionStorage.removeItem(reportLoginKey)
+    } catch {
+      // Sign-in works without restoring the report destination.
+    }
     window.location.assign('/api/v1/auth/google/login')
   },
 
