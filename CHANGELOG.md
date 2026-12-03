@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.10.0](https://github.com/openshift-psap/psap-control-center/compare/psap-control-center-v1.9.0...psap-control-center-v1.10.0) (2026-12-03)
+
+
+### Features
+
+* **testing:** add RHAIIS agent analysis reports ([02cfe05](https://github.com/openshift-psap/psap-control-center/commit/02cfe05328f5fa67b21cb61212ba28517ed8325a))
+
+
+### Bug Fixes
+
+* **testing:** address RHAIIS reports review findings ([203e73c](https://github.com/openshift-psap/psap-control-center/commit/203e73c3a104f750926542029d4a3714b1b9b5b6))
+* **testing:** hide RHAIIS runs with no published report by default ([568563a](https://github.com/openshift-psap/psap-control-center/commit/568563a2d4637409edc275ecca154d40f750e66d))
+* **testing:** show saved models for RHAIIS report requests ([8a47ba6](https://github.com/openshift-psap/psap-control-center/commit/8a47ba68b3d32a861baa63892b90ace908d8aa46))
+
 ## [1.9.0](https://github.com/openshift-psap/psap-control-center/compare/psap-control-center-v1.8.0...psap-control-center-v1.9.0) (2026-11-30)
 
 
