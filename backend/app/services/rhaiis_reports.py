@@ -13,21 +13,34 @@ from html.parser import HTMLParser
 import boto3
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
-from sqlalchemy import delete, select, tuple_
+from sqlalchemy import delete, func, select, tuple_
 from sqlalchemy.dialects.postgresql import insert as postgres_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from app.core.config import settings
 from app.core.database import AsyncSessionLocal
+from app.models.fournos_job import FournosJob
 from app.models.rhaiis_report import RhaiisReport
 
 PREFIX = "reports/rhaiis/"
 METADATA_KEY = "rhaiis-report-v1"
 HEADER_BYTES = 128 * 1024
 MISSING_OBJECT_CODES = {"NoSuchKey", "404", "NotFound"}
+TERMINAL_JOB_STATUSES = ("Succeeded", "Failed", "Stopped", "Cancelled", "Canceled")
 logger = logging.getLogger(__name__)
 last_sync: datetime | None = None
+scanned_terminal_jobs: set[str] = set()
 sync_delayed = False
+
+
+def analysis_jobs(*columns):
+    return select(*columns).where(
+        FournosJob.project == "rhaiis",
+        FournosJob.is_lock.is_not(True),
+        FournosJob.trigger_type.is_distinct_from("recurring-parent"),
+        func.lower(FournosJob.config_overrides["rhaiis.agent_analysis.enabled"].as_string())
+        .in_(("true", "1")),
+    )
 
 
 def utc(value: datetime) -> datetime:
@@ -157,7 +170,15 @@ def _scan(bucket: str, region: str, indexed: dict) -> tuple[list[dict], set[str]
 
 
 async def sync_reports(bucket: str, region: str) -> bool:
+    global last_sync, scanned_terminal_jobs
+    started = datetime.now(timezone.utc)
     async with AsyncSessionLocal() as db:
+        # If the job has no completion timestamp, only a scan that starts
+        # after we observe it in a terminal state can confirm it has no report.
+        terminal_jobs = set(await db.scalars(analysis_jobs(FournosJob.id).where(
+            FournosJob.status.in_(TERMINAL_JOB_STATUSES),
+            FournosJob.completed_at.is_(None),
+        )))
         existing = await db.execute(
             select(RhaiisReport.object_key, RhaiisReport.etag, RhaiisReport.uploaded_at)
             .where(RhaiisReport.bucket == bucket)
@@ -168,39 +189,37 @@ async def sync_reports(bucket: str, region: str) -> bool:
     # listed objects could not be read. Match the previous row version so
     # deletion cannot remove a report refreshed by another replica.
     missing = [(key, *indexed[key]) for key in indexed.keys() - seen]
-    if not changed and not missing:
-        return complete
-
-    async with AsyncSessionLocal() as db:
-        insert = postgres_insert if db.get_bind().dialect.name == "postgresql" else sqlite_insert
-        # Keep statement parameters bounded on SQLite and handle concurrent
-        # Control Center replicas indexing the same upload.
-        for offset in range(0, len(changed), 50):
-            statement = insert(RhaiisReport).values(changed[offset:offset + 50])
-            await db.execute(statement.on_conflict_do_update(
-                index_elements=["id", "bucket"],
-                set_={key: statement.excluded[key] for key in changed[0] if key not in {"id", "bucket"}},
-                where=RhaiisReport.uploaded_at <= statement.excluded.uploaded_at,
-            ))
-        for offset in range(0, len(missing), 50):
-            await db.execute(delete(RhaiisReport).where(
-                RhaiisReport.bucket == bucket,
-                tuple_(RhaiisReport.object_key, RhaiisReport.etag, RhaiisReport.uploaded_at)
-                .in_(missing[offset:offset + 50]),
-            ))
-        await db.commit()
+    if changed or missing:
+        async with AsyncSessionLocal() as db:
+            insert = postgres_insert if db.get_bind().dialect.name == "postgresql" else sqlite_insert
+            # Keep statement parameters bounded on SQLite and handle concurrent
+            # Control Center replicas indexing the same upload.
+            for offset in range(0, len(changed), 50):
+                statement = insert(RhaiisReport).values(changed[offset:offset + 50])
+                await db.execute(statement.on_conflict_do_update(
+                    index_elements=["id", "bucket"],
+                    set_={key: statement.excluded[key] for key in changed[0] if key not in {"id", "bucket"}},
+                    where=RhaiisReport.uploaded_at <= statement.excluded.uploaded_at,
+                ))
+            for offset in range(0, len(missing), 50):
+                await db.execute(delete(RhaiisReport).where(
+                    RhaiisReport.bucket == bucket,
+                    tuple_(RhaiisReport.object_key, RhaiisReport.etag, RhaiisReport.uploaded_at)
+                    .in_(missing[offset:offset + 50]),
+                ))
+            await db.commit()
+    if complete:
+        last_sync = started
+        scanned_terminal_jobs = terminal_jobs
     return complete
 
 
 async def periodic_sync() -> None:
-    global last_sync, sync_delayed
+    global sync_delayed
     while True:
-        started = datetime.now(timezone.utc)
         try:
             complete = await sync_reports(settings.RHAIIS_REPORTS_S3_BUCKET, settings.RHAIIS_REPORTS_S3_REGION)
             sync_delayed = not complete
-            if complete:
-                last_sync = started
         except Exception:
             sync_delayed = True
             logger.warning("RHAIIS report index sync failed", exc_info=True)

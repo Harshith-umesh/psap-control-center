@@ -10,7 +10,7 @@ from botocore.exceptions import ClientError
 from botocore.response import StreamingBody
 from fastapi import FastAPI
 from httpx import AsyncClient
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.api.rhaiis_reports import router
@@ -86,7 +86,8 @@ async def test_sync_and_session_protected_report_catalog(tmp_path, monkeypatch):
     })
     monkeypatch.setattr(catalog, "s3_client", lambda _: s3)
     monkeypatch.setattr(catalog, "AsyncSessionLocal", sessions)
-    monkeypatch.setattr(catalog, "last_sync", latest_date)
+    monkeypatch.setattr(catalog, "last_sync", None)
+    monkeypatch.setattr(catalog, "scanned_terminal_jobs", set())
     monkeypatch.setattr(settings, "RHAIIS_REPORTS_S3_BUCKET", "test-reports")
 
     async def get_schema(project):
@@ -162,6 +163,9 @@ async def test_sync_and_session_protected_report_catalog(tmp_path, monkeypatch):
                 FournosJob(name="generating-job", project="rhaiis", cluster="hera", status="Running",
                            created_at=latest_date,
                            config_overrides={"rhaiis.agent_analysis.enabled": True}),
+                FournosJob(name="stopped-without-completion", project="rhaiis", cluster="hera", status="Running",
+                           created_at=first_date,
+                           config_overrides={"rhaiis.agent_analysis.enabled": True}),
             ])
             await db.commit()
 
@@ -174,14 +178,37 @@ async def test_sync_and_session_protected_report_catalog(tmp_path, monkeypatch):
         await catalog.sync_reports("test-reports", "us-east-1")
         assert s3.header_reads == [old_key, unknown_key, new_key]
 
+        async with sessions() as db:
+            await db.execute(update(FournosJob).where(
+                FournosJob.name == "stopped-without-completion",
+            ).values(status="Stopped"))
+            await db.commit()
+
         report_id = hashlib.sha256(old_key.encode()).hexdigest()
         async with AsyncClient(app=app, base_url="http://testserver") as client:
             for path in ("/reports", f"/reports/{report_id}", f"/reports/{report_id}/html"):
                 assert (await client.get(path)).status_code == 401
 
             client.cookies.set("session", create_session_token("viewer", "user"))
+            unpublished_job = {"q": "stopped-without-completion", "include_no_report": 0}
+            before_sync = (await client.get("/reports", params=unpublished_job)).json()
+            assert [row["status"] for row in before_sync["reports"]] == ["generating"]
+
+            unreadable_key = f"{catalog.PREFIX}unreadable.html"
+            s3.objects[unreadable_key] = (b"<p>Unreadable</p>", latest_date, None)
+            s3.denied.add(unreadable_key)
+            assert not await catalog.sync_reports("test-reports", "us-east-1")
+            after_partial_sync = (await client.get("/reports", params=unpublished_job)).json()
+            assert [row["status"] for row in after_partial_sync["reports"]] == ["generating"]
+
+            del s3.objects[unreadable_key]
+            assert await catalog.sync_reports("test-reports", "us-east-1")
+            after_complete_sync = (await client.get("/reports", params=unpublished_job)).json()
+            assert after_complete_sync["total"] == 0
+            assert after_complete_sync["reports"] == []
+
             listing = (await client.get("/reports")).json()
-            assert listing["total"] == 8
+            assert listing["total"] == 9
             by_job = {row["job"]: row for row in listing["reports"]}
             assert by_job["new-job"]["status"] == "ready"
             assert by_job["new-job"]["cluster"] == "zeus"
@@ -189,6 +216,7 @@ async def test_sync_and_session_protected_report_catalog(tmp_path, monkeypatch):
             assert by_job["queued-job"]["model"] == "RedHatAI/Qwen3.8-27B-MXFP4"
             assert by_job["stopped-job"]["status"] == "no-report"
             assert by_job["stopped-job"]["model"] == "RedHatAI/gemma-4-31B-it-FP8-block"
+            assert by_job["stopped-without-completion"]["status"] == "no-report"
             assert by_job["archived-job"]["model"] == "google/gemma-4-31B-it"
             assert by_job["scheduled-child"]["status"] == "queued"
             assert by_job["scheduled-child"]["model"] == ""
@@ -248,6 +276,8 @@ async def test_sync_keeps_readable_updates_and_reconciles_after_complete_scan(tm
     s3.objects[removed_key] = report
     monkeypatch.setattr(catalog, "s3_client", lambda _: s3)
     monkeypatch.setattr(catalog, "AsyncSessionLocal", sessions)
+    monkeypatch.setattr(catalog, "last_sync", None)
+    monkeypatch.setattr(catalog, "scanned_terminal_jobs", set())
 
     async def indexed():
         async with sessions() as db:
@@ -255,7 +285,8 @@ async def test_sync_keeps_readable_updates_and_reconciles_after_complete_scan(tm
 
     try:
         async with engine.begin() as conn:
-            await conn.run_sync(RhaiisReport.__table__.create)
+            for model in (RhaiisReport, FournosJob):
+                await conn.run_sync(model.__table__.create)
         assert await catalog.sync_reports("test-reports", "us-east-1")
 
         s3.objects = dict.fromkeys((before_key, denied_key, after_key), report)
