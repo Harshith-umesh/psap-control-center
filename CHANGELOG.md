@@ -1,5 +1,24 @@
 # Changelog
 
+## [1.10.0](https://github.com/openshift-psap/psap-control-center/compare/psap-control-center-v1.9.0...psap-control-center-v1.10.0) (2026-12-03)
+
+
+### Features
+
+* **testing:** add RHAIIS agent analysis reports ([02cfe05](https://github.com/openshift-psap/psap-control-center/commit/02cfe05328f5fa67b21cb61212ba28517ed8325a))
+* **testing:** browse MLflow artifacts on job details ([c973016](https://github.com/openshift-psap/psap-control-center/commit/c973016191be8d06fe19c8dfd55fa652f531aef6))
+* **testing:** inspect MLflow files inline in job history ([ded95d1](https://github.com/openshift-psap/psap-control-center/commit/ded95d1eb634f341190468854cc5c086f03298c8))
+* **testing:** let all job viewers explore MLflow artifacts ([db8f07a](https://github.com/openshift-psap/psap-control-center/commit/db8f07ad2c69dcfc1ce1a483cc0f4741fb9e28d2))
+
+
+### Bug Fixes
+
+* **testing:** address RHAIIS reports review findings ([203e73c](https://github.com/openshift-psap/psap-control-center/commit/203e73c3a104f750926542029d4a3714b1b9b5b6))
+* **testing:** hide RHAIIS runs with no published report by default ([568563a](https://github.com/openshift-psap/psap-control-center/commit/568563a2d4637409edc275ecca154d40f750e66d))
+* **testing:** link oversized previews to the selected MLflow file ([e766fc6](https://github.com/openshift-psap/psap-control-center/commit/e766fc657dbd1e88de367508821e8fe64d1d7c4c))
+* **testing:** preserve edited job provenance and run-wide CPT corrections ([c02a289](https://github.com/openshift-psap/psap-control-center/commit/c02a2898da971edf5d72de37272e00fd6abb0f2a))
+* **testing:** show saved models for RHAIIS report requests ([8a47ba6](https://github.com/openshift-psap/psap-control-center/commit/8a47ba68b3d32a861baa63892b90ace908d8aa46))
+
 ## [1.9.0](https://github.com/openshift-psap/psap-control-center/compare/psap-control-center-v1.8.0...psap-control-center-v1.9.0) (2026-11-30)
 
 
