@@ -142,8 +142,25 @@ async def upsert_job(session: AsyncSession, **kwargs: Any) -> FournosJob:
         .on_conflict_do_update(index_elements=["name"], set_=update_cols)
         .returning(FournosJob)
     )
+    bucket = settings.RHAIIS_REPORTS_S3_BUCKET
+    overrides = kwargs.get("config_overrides")
+    analysis_enabled = (
+        bucket and kwargs.get("project") == "rhaiis" and not kwargs.get("is_lock")
+        and kwargs.get("trigger_type") != "recurring-parent"
+        and isinstance(overrides, dict)
+        and str(overrides.get("rhaiis.agent_analysis.enabled")).lower() in ("true", "1")
+    )
+    if analysis_enabled:
+        from app.services.rhaiis_reports import TERMINAL_JOB_STATUSES, analysis_jobs
+        from app.services.report_events import notify_on_commit
+        previous = await session.scalar(analysis_jobs(FournosJob.status).where(FournosJob.name == kwargs["name"]))
+
     result = await session.execute(stmt)
-    return result.scalar_one()
+    job = result.scalar_one()
+    if analysis_enabled and previous != kwargs.get("status"):
+        action = "scan" if kwargs.get("status") in TERMINAL_JOB_STATUSES else "jobs"
+        await notify_on_commit(session, bucket, action)
+    return job
 
 
 async def add_job_event(

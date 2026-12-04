@@ -7,7 +7,7 @@ import json
 import logging
 import re
 from datetime import datetime, timezone
-from functools import lru_cache
+from functools import lru_cache, partial
 from html.parser import HTMLParser
 
 import boto3
@@ -20,7 +20,8 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from app.core.config import settings
 from app.core.database import AsyncSessionLocal
 from app.models.fournos_job import FournosJob
-from app.models.rhaiis_report import RhaiisReport
+from app.models.rhaiis_report import ReportCatalogState, RhaiisReport
+from app.services.report_events import events, notify_on_commit
 
 PREFIX = "reports/rhaiis/"
 METADATA_KEY = "rhaiis-report-v1"
@@ -28,9 +29,7 @@ HEADER_BYTES = 128 * 1024
 MISSING_OBJECT_CODES = {"NoSuchKey", "404", "NotFound"}
 TERMINAL_JOB_STATUSES = ("Succeeded", "Failed", "Stopped", "Cancelled", "Canceled")
 logger = logging.getLogger(__name__)
-last_sync: datetime | None = None
-scanned_terminal_jobs: set[str] = set()
-sync_delayed = False
+QUEUED = {"Pending", "Resolving", "Admitted", "Queued", "Scheduled"}
 
 
 def analysis_jobs(*columns):
@@ -169,28 +168,68 @@ def _scan(bucket: str, region: str, indexed: dict) -> tuple[list[dict], set[str]
     return changed, seen, complete
 
 
-async def sync_reports(bucket: str, region: str) -> bool:
-    global last_sync, scanned_terminal_jobs
+def report_status(phase, job_id, completed_at, last_sync, confirmed_jobs):
+    if phase in QUEUED:
+        return "queued"
+    if phase in TERMINAL_JOB_STATUSES:
+        if completed_at is None:
+            covered = job_id in confirmed_jobs
+        else:
+            covered = last_sync is not None and utc(completed_at) <= utc(last_sync)
+        if covered:
+            return "no-report"
+    return "generating"
+
+
+async def _job_digest(db, bucket, last_sync, confirmed):
+    # Ignore changes to unrelated job fields (pod logs, events, enrichment).
+    # Include links to published reports whose source job has appeared/disappeared.
+    published_names = select(RhaiisReport.job).where(RhaiisReport.bucket == bucket)
+    linked = await db.execute(select(FournosJob.name, FournosJob.cluster).where(
+        FournosJob.project == "rhaiis", FournosJob.name.in_(published_names)
+    ).order_by(FournosJob.name))
+    digest = hashlib.sha256()
+    for row in linked:
+        digest.update(json.dumps(list(row)).encode())
+    forge = FournosJob.fjob_spec["executionEngine"]["forge"]
+    rows = await db.execute(analysis_jobs(
+        FournosJob.id, FournosJob.status, FournosJob.completed_at, FournosJob.name, FournosJob.cluster,
+        FournosJob.created_at, FournosJob.config_overrides, FournosJob.preset,
+        forge["args"], forge["configOverrides"], FournosJob.cpt_run_metadata["model_preset"].as_string(),
+    ).where(FournosJob.name.not_in(published_names)).order_by(FournosJob.id))
+    for job_id, phase, completed_at, *values in rows:
+        status = report_status(phase, job_id, completed_at, last_sync, confirmed)
+        digest.update(json.dumps([job_id, status, *values],
+                                 sort_keys=True, default=str).encode())
+    return digest.hexdigest()
+
+
+async def sync_reports(bucket: str, region: str, *, discover: bool = True) -> bool:
     started = datetime.now(timezone.utc)
-    async with AsyncSessionLocal() as db:
-        # If the job has no completion timestamp, only a scan that starts
-        # after we observe it in a terminal state can confirm it has no report.
-        terminal_jobs = set(await db.scalars(analysis_jobs(FournosJob.id).where(
-            FournosJob.status.in_(TERMINAL_JOB_STATUSES),
-            FournosJob.completed_at.is_(None),
-        )))
-        existing = await db.execute(
-            select(RhaiisReport.object_key, RhaiisReport.etag, RhaiisReport.uploaded_at)
-            .where(RhaiisReport.bucket == bucket)
-        )
-        indexed = {key: (etag, utc(modified)) for key, etag, modified in existing}
-    changed, seen, complete = await asyncio.to_thread(_scan, bucket, region, indexed)
-    # Returning from _scan means every listing page succeeded, even if some
-    # listed objects could not be read. Match the previous row version so
-    # deletion cannot remove a report refreshed by another replica.
-    missing = [(key, *indexed[key]) for key in indexed.keys() - seen]
-    if changed or missing:
+    changed, missing = [], []
+    complete = False
+    listing_error = None
+    terminal_jobs = []
+    if discover:
         async with AsyncSessionLocal() as db:
+            terminal_jobs = sorted(await db.scalars(analysis_jobs(FournosJob.id).where(
+                FournosJob.status.in_(TERMINAL_JOB_STATUSES),
+                FournosJob.completed_at.is_(None),
+            )))
+            existing = await db.execute(
+                select(RhaiisReport.object_key, RhaiisReport.etag, RhaiisReport.uploaded_at)
+                .where(RhaiisReport.bucket == bucket)
+            )
+            indexed = {key: (etag, utc(modified)) for key, etag, modified in existing}
+        try:
+            changed, seen, complete = await asyncio.to_thread(_scan, bucket, region, indexed)
+            missing = [(key, *indexed[key]) for key in indexed.keys() - seen]
+        except (ClientError, BotoCoreError) as exc:
+            # A failed listing cannot establish either removal or absence.
+            listing_error = exc
+
+    async with AsyncSessionLocal() as db, db.begin():
+        if changed or missing:
             insert = postgres_insert if db.get_bind().dialect.name == "postgresql" else sqlite_insert
             # Keep statement parameters bounded on SQLite and handle concurrent
             # Control Center replicas indexing the same upload.
@@ -207,20 +246,26 @@ async def sync_reports(bucket: str, region: str) -> bool:
                     tuple_(RhaiisReport.object_key, RhaiisReport.etag, RhaiisReport.uploaded_at)
                     .in_(missing[offset:offset + 50]),
                 ))
-            await db.commit()
-    if complete:
-        last_sync = started
-        scanned_terminal_jobs = terminal_jobs
+        state = await db.get(ReportCatalogState, bucket)
+        if state is None:
+            state = ReportCatalogState(bucket=bucket, terminal_jobs=[], sync_delayed=False)
+            db.add(state)
+        delayed_changed = discover and state.sync_delayed != (not complete)
+        if discover:
+            state.sync_delayed = not complete
+        if complete:
+            state.last_sync = started
+            state.terminal_jobs = terminal_jobs
+        digest = await _job_digest(db, bucket, state.last_sync, set(state.terminal_jobs))
+        if changed or missing or delayed_changed or state.jobs_digest != digest:
+            state.jobs_digest = digest
+            await notify_on_commit(db, bucket, "changed")
+    if listing_error:
+        raise listing_error
     return complete
 
 
 async def periodic_sync() -> None:
-    global sync_delayed
-    while True:
-        try:
-            complete = await sync_reports(settings.RHAIIS_REPORTS_S3_BUCKET, settings.RHAIIS_REPORTS_S3_REGION)
-            sync_delayed = not complete
-        except Exception:
-            sync_delayed = True
-            logger.warning("RHAIIS report index sync failed", exc_info=True)
-        await asyncio.sleep(max(5, settings.RHAIIS_REPORTS_SYNC_SECONDS))
+    bucket = settings.RHAIIS_REPORTS_S3_BUCKET
+    scan = partial(sync_reports, bucket, settings.RHAIIS_REPORTS_S3_REGION)
+    await events.run(bucket, scan, settings.DATABASE_URL)

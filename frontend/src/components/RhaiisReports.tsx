@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Popover } from '@headlessui/react'
 import { AdjustmentsHorizontalIcon, ArrowLeftIcon, ArrowPathIcon, ChevronDownIcon } from '@heroicons/react/24/outline'
 import RhaiisReportNotes from './RhaiisReportNotes'
@@ -76,11 +76,36 @@ export default function RhaiisReports({ authenticated }: { authenticated: boolea
     page,
     per_page: pageSize,
   }
+  const client = useQueryClient()
+  const watching = authenticated && !reportId && !invalidRange
+  useEffect(() => {
+    if (!watching) return
+    const source = new EventSource('/api/v1/rhaiis/reports/events')
+    const filters = { queryKey: ['rhaiis-reports', viewer] }
+    let closed = false
+    let timer: number | undefined
+    function onCatalog() {
+      if (timer !== undefined) return
+      timer = window.setTimeout(async () => {
+        timer = undefined
+        // Cancel an older snapshot, including an initial request still in flight.
+        await client.cancelQueries(filters)
+        if (!closed) void client.invalidateQueries(filters)
+      }, 150)
+    }
+    source.addEventListener('catalog', onCatalog)
+    return () => {
+      closed = true
+      window.clearTimeout(timer)
+      source.removeEventListener('catalog', onCatalog)
+      source.close()
+    }
+  }, [client, viewer, watching])
+
   const list = useQuery({
     queryKey: ['rhaiis-reports', viewer, searchFilters],
     queryFn: ({ signal }) => rhaiisReportsApi.list(searchFilters, signal),
-    enabled: authenticated && !reportId && !invalidRange,
-    refetchInterval: 30_000,
+    enabled: watching,
     retry: false,
   })
   const detail = useQuery({
