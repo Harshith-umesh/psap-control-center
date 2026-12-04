@@ -1,4 +1,4 @@
-import { isReportId, isReportNoteId } from '../utils/rhaiisReportLinks'
+import { isReportId, isReportLocation, isReportNoteId, reportCatalogPath } from '../utils/rhaiisReportLinks'
 import axios from 'axios'
 import type {
   Cluster,
@@ -140,10 +140,10 @@ export const rhaiisReportsApi = {
 
 const reportLoginKey = 'rhaiis-report-after-login'
 
-function reportLoginQuery(query: URLSearchParams): string | undefined {
+function reportLoginQuery(query: URLSearchParams): URLSearchParams | undefined {
   const reportId = query.get('report')
-  if (query.get('tab') !== 'reports' || (reportId !== null && !isReportId(reportId))) return
-  const destination = new URLSearchParams({ tab: 'reports' })
+  if (reportId !== null && !isReportId(reportId)) return
+  const destination = new URLSearchParams()
   if (reportId) {
     destination.set('report', reportId)
     const noteId = query.get('note')
@@ -152,15 +152,16 @@ function reportLoginQuery(query: URLSearchParams): string | undefined {
   for (const [key, value] of query) {
     if (key.startsWith('report_')) destination.set(key, value)
   }
-  return destination.toString()
+  return destination
 }
 
 export function consumeReportLoginDestination(): string | undefined {
   try {
     const storedQuery = window.sessionStorage.getItem(reportLoginKey)
     window.sessionStorage.removeItem(reportLoginKey)
-    const query = reportLoginQuery(new URLSearchParams(storedQuery || ''))
-    if (query) return `/testing?${query}`
+    if (storedQuery === null) return
+    const query = reportLoginQuery(new URLSearchParams(storedQuery))
+    if (query) return reportCatalogPath(query)
   } catch {
     // Storage availability does not affect the sign-in session.
   }
@@ -455,11 +456,10 @@ export const authApi = {
   },
 
   loginWithGoogle: (): void => {
-    const query = window.location.pathname === '/testing'
-      ? reportLoginQuery(new URLSearchParams(window.location.search))
-      : undefined
+    const params = new URLSearchParams(window.location.search)
+    const query = isReportLocation(window.location.pathname, params) ? reportLoginQuery(params) : undefined
     try {
-      if (query) window.sessionStorage.setItem(reportLoginKey, query)
+      if (query) window.sessionStorage.setItem(reportLoginKey, query.toString())
       else window.sessionStorage.removeItem(reportLoginKey)
     } catch {
       // Sign-in works without restoring the report destination.

@@ -3,6 +3,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { afterAll, expect, it, vi } from 'vitest'
 import Layout from './Layout'
+import App from '../App'
 import Results from '../pages/Results'
 import { clearSession, setSession } from '../stores/authStore'
 import { authApi } from '../services/api'
@@ -14,8 +15,8 @@ vi.hoisted(() => {
 afterAll(() => vi.unstubAllEnvs())
 
 function CurrentLocation() {
-  const { pathname, search } = useLocation()
-  return <output aria-label="Current location">{pathname}{search}</output>
+  const { pathname, search, hash } = useLocation()
+  return <output aria-label="Current location">{pathname}{search}{hash}</output>
 }
 
 function renderLayout(entry: string, client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } })) {
@@ -71,6 +72,7 @@ it('opens Coming Soon and toggles the saved dashboard choice on each Results act
     fireEvent.click(link)
     expect(screen.getByRole('heading', { name: 'Coming Soon' })).toBeVisible()
     expect(link).toHaveAttribute('aria-expanded', 'true')
+    expect(results.getByRole('link', { name: 'RHAIIS analysis reports' })).toHaveAttribute('href', '/results/rhaiis-analysis-reports')
     const dashboards = results.getAllByRole('link', { name: /^Inference Dashboard/ })
     expect(dashboards.map(link => link.textContent)).toEqual(['Inference Dashboard', 'Inference Dashboard (Staging)'])
     expect(dashboards.map(link => link.getAttribute('href'))).toEqual(['https://inference.example.test', 'https://staging.example.test'])
@@ -90,6 +92,27 @@ it('opens Coming Soon and toggles the saved dashboard choice on each Results act
     expect(link).toHaveAttribute('aria-expanded', 'true')
   } finally {
     vi.unstubAllGlobals()
+  }
+})
+
+it('redirects a legacy report link to Results and preserves the note, filters and fragment', async () => {
+  clearSession()
+  const me = vi.spyOn(authApi, 'me').mockRejectedValue(new Error('Signed out'))
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
+  client.setQueryData(['auth-config'], { google_enabled: true, local_login_enabled: false })
+  client.setQueryData(['hearthStatus'], { configured: false, available: false })
+  const query = `report=${'a'.repeat(64)}&note=56b3ec7c-ece9-4cb2-8d87-693c2d591ce0&report_page=2`
+  try {
+    render(<QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={[`/testing?tab=reports&${query}#chart`]}>
+        <App />
+        <CurrentLocation />
+      </MemoryRouter>
+    </QueryClientProvider>)
+    expect(await screen.findByText('Sign in to view reports.')).toBeVisible()
+    expect(screen.getByLabelText('Current location')).toHaveTextContent(`/results/rhaiis-analysis-reports?${query}#chart`)
+  } finally {
+    me.mockRestore()
   }
 })
 

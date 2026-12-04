@@ -4,7 +4,7 @@ import { useQuery } from '@tanstack/react-query'
 import { Popover } from '@headlessui/react'
 import { AdjustmentsHorizontalIcon, ArrowLeftIcon, ArrowPathIcon, ChevronDownIcon } from '@heroicons/react/24/outline'
 import RhaiisReportNotes from './RhaiisReportNotes'
-import { isReportNoteId } from '../utils/rhaiisReportLinks'
+import { isReportNoteId, reportCatalogPath } from '../utils/rhaiisReportLinks'
 import { getPreferenceAccount } from '../stores/authStore'
 import { rhaiisReportsApi, type RhaiisReportEntry, type RhaiisReportStatus } from '../services/api'
 
@@ -104,7 +104,7 @@ export default function RhaiisReports({ authenticated }: { authenticated: boolea
     if (id) next.set('report', id)
     else next.delete('report')
     next.delete('note')
-    return `/testing?${next.toString()}`
+    return reportCatalogPath(next)
   }
 
   function clearFilters() {
@@ -115,7 +115,7 @@ export default function RhaiisReports({ authenticated }: { authenticated: boolea
   }
 
   if (!authenticated) {
-    return <section className="card p-6"><h2 className="font-semibold">RHAIIS analysis reports</h2><p className="mt-2 text-sm text-gray-600">Sign in to view reports.</p></section>
+    return <section className="card p-6"><h1 className="text-2xl font-bold text-gray-900 font-display">RHAIIS analysis reports</h1><p className="mt-2 text-sm text-gray-600">Sign in to view reports.</p></section>
   }
 
   if (reportId) {
@@ -135,7 +135,7 @@ export default function RhaiisReports({ authenticated }: { authenticated: boolea
           <>
             <header className="flex flex-wrap items-baseline justify-between gap-2">
               <div>
-                <h2 className="text-lg font-semibold">{detail.data.model || 'RHAIIS analysis report'}</h2>
+                <h1 className="text-2xl font-bold text-gray-900 font-display">{detail.data.model || 'RHAIIS analysis report'}</h1>
                 {detail.data.candidate && detail.data.baseline && (
                   <p className="text-sm text-gray-600">{detail.data.candidate} vs baseline {detail.data.baseline}</p>
                 )}
@@ -172,7 +172,7 @@ export default function RhaiisReports({ authenticated }: { authenticated: boolea
   return (
     <section className="space-y-4" aria-label="RHAIIS analysis reports">
       <div>
-        <h2 className="text-lg font-semibold text-gray-900">RHAIIS analysis reports</h2>
+        <h1 className="text-2xl font-bold text-gray-900 font-display">RHAIIS analysis reports</h1>
         {data?.last_synced && <p className="text-xs text-gray-500">Last synced {new Date(data.last_synced).toLocaleString()}</p>}
       </div>
       <div className="flex flex-wrap items-center justify-between gap-2">

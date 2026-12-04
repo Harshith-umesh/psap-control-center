@@ -1,4 +1,5 @@
 import { jobOwner } from '../utils/jobOwner'
+import { reportPath } from '../utils/rhaiisReportLinks'
 import { useState, useEffect, useMemo, useRef, Fragment } from 'react'
 import { useParams, Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
@@ -408,7 +409,7 @@ export default function TestingJobDetail() {
     const report = sourceReport.data
     return (
       <div className="space-y-4">
-        <Link to={`/testing?tab=reports&report=${encodeURIComponent(sourceReportId)}`} className="inline-flex items-center gap-1 text-sm text-indigo-600 hover:underline">
+        <Link to={reportPath(sourceReportId)} className="inline-flex items-center gap-1 text-sm text-indigo-600 hover:underline">
           <ArrowLeftIcon className="h-4 w-4" /> Back to report
         </Link>
         <section className="card space-y-2 p-6">

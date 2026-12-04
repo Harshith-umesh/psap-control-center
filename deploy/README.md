@@ -119,7 +119,7 @@ creation commands, and rotation procedures are intentionally excluded from
 this repository. The Google OAuth redirect URI must exactly match an authorized
 redirect URI configured for its web client.
 
-To enable **Testing → Reports**, set `RHAIIS_REPORTS_S3_BUCKET=psap-dashboard-data`
+To enable **Results → RHAIIS analysis reports**, set `RHAIIS_REPORTS_S3_BUCKET=psap-dashboard-data`
 and `RHAIIS_REPORTS_S3_REGION=us-east-1`. Give the backend an AWS SDK credential
 chain with `s3:ListBucket` restricted to the `reports/rhaiis/` prefix and
 `s3:GetObject` on its objects. The backend indexes that prefix on startup and
