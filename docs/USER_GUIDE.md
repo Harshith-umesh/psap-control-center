@@ -266,6 +266,10 @@ reports by model, version, or Forge job. Select **Open report** to read the
 analysis and its notes. Existing links from Forge notifications still open the
 same report.
 
+The catalog updates when report availability changes and keeps your current
+filters and page. Returning after a disconnect loads the latest catalog. You
+can also select **Filters → Refresh reports** at any time.
+
 ## Hearth Integration
 
 Hearth provides GPU inventory discovery from a management cluster running the Hearth operator.

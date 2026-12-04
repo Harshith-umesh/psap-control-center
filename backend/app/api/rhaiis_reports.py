@@ -1,9 +1,10 @@
+import asyncio
 from datetime import datetime, timezone
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
 from botocore.exceptions import BotoCoreError, ClientError
-from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, StringConstraints
 from sqlalchemy import select
@@ -11,17 +12,17 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 
-from app.core.auth import require_auth
+from app.core.auth import get_current_user, require_auth
 from app.core.config import settings
-from app.core.database import get_db
+from app.core.database import AsyncSessionLocal, get_db
 from app.models.fournos_job import FournosJob
-from app.models.rhaiis_report import RhaiisReport, RhaiisReportNote
+from app.models.rhaiis_report import ReportCatalogState, RhaiisReport, RhaiisReportNote
 from app.services import project_ui_schema
 from app.services import rhaiis_reports as catalog
+from app.services.report_events import events
 
 router = APIRouter(dependencies=[Depends(require_auth)])
 NO_STORE = {"Cache-Control": "private, no-store"}
-QUEUED = {"Pending", "Resolving", "Admitted", "Queued", "Scheduled"}
 ReportStatus = Literal["ready", "queued", "generating", "no-report"]
 FILTER_FIELDS = ("model", "candidate", "baseline", "cluster", "accelerator")
 MODEL_KEY = "tests.rhaiis.model_key"
@@ -165,8 +166,9 @@ async def list_reports(
         raise HTTPException(422, "The end of the report date range must be after the start.")
 
     response.headers.update(NO_STORE)
-    last_sync = catalog.last_sync
-    scanned_terminal_jobs = catalog.scanned_terminal_jobs
+    state = await db.get(ReportCatalogState, bucket)
+    last_sync = catalog.utc(state.last_sync) if state and state.last_sync else None
+    confirmed_jobs = set(state.terminal_jobs) if state else set()
     reports = [_published(*row) for row in await db.execute(_published_query(bucket))]
     published_jobs = {row.job for row in reports if row.job}
     forge = FournosJob.fjob_spec["executionEngine"]["forge"]
@@ -185,17 +187,9 @@ async def list_reports(
         stored_preset, args, forge_overrides, cpt_preset,
     ) in unpublished_jobs:
         settings_by_job = {**(forge_overrides or {}), **(overrides or {})}
-        scan_covers_job = (
-            last_sync is not None and last_sync >= catalog.utc(completed_at)
-            if completed_at is not None else job_id in scanned_terminal_jobs
-        )
-        job_status: ReportStatus = "generating"
-        if phase in QUEUED:
-            job_status = "queued"
-        elif phase in catalog.TERMINAL_JOB_STATUSES and scan_covers_job:
-            if not include_no_report:
-                continue
-            job_status = "no-report"
+        job_status = catalog.report_status(phase, job_id, completed_at, last_sync, confirmed_jobs)
+        if job_status == "no-report" and not include_no_report:
+            continue
         reports.append(ReportEntry(
             id=f"job:{job}", status=job_status, job=job, has_job=True,
             model=_job_model(
@@ -232,8 +226,36 @@ async def list_reports(
     offset = (page - 1) * per_page
     return ReportList(
         reports=filtered[offset:offset + per_page], total=len(filtered), facets=facets,
-        last_synced=last_sync, sync_delayed=catalog.sync_delayed,
+        last_synced=last_sync,
+        sync_delayed=bool(state and state.sync_delayed),
     )
+
+
+@router.get("/events", dependencies=[Depends(_bucket)])
+async def report_events(request: Request):
+    async def stream():
+        with events.subscribe() as pending:
+            # Subscribe before the first invalidation so a reconnect or an update
+            # racing the initial catalog request is recovered by a fresh read.
+            pending.set()
+            while get_current_user(request):
+                try:
+                    await asyncio.wait_for(pending.wait(), 15)
+                except asyncio.TimeoutError:
+                    yield ": heartbeat\n\n"
+                    continue
+                pending.clear()
+                # Check the cookie and current account before sending an update.
+                # Use a short-lived session, never a connection per idle browser.
+                try:
+                    async with AsyncSessionLocal() as db:
+                        await require_auth(request, db)
+                except HTTPException:
+                    return
+                yield "event: catalog\ndata: changed\n\n"
+
+    return StreamingResponse(stream(), media_type="text/event-stream",
+                             headers={**NO_STORE, "X-Accel-Buffering": "no"})
 
 
 @router.get("/{report_id}", response_model=ReportEntry)

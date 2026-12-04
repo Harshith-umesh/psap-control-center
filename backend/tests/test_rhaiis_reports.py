@@ -1,25 +1,33 @@
+import asyncio
 import base64
 import hashlib
 import json
+import os
+import socket
 from datetime import datetime, timezone
+from functools import partial
 from io import BytesIO
 from types import SimpleNamespace
+from uuid import uuid4
 
 import pytest
+import uvicorn
 from botocore.exceptions import ClientError
 from botocore.response import StreamingBody
 from fastapi import FastAPI
 from httpx import AsyncClient
 from sqlalchemy import select, update
+from sqlalchemy.schema import CreateSchema, DropSchema
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.api.rhaiis_reports import router
 from app.core.auth import create_session_token
 from app.core.config import settings
-from app.core.database import get_db
+from app.core.database import Base, get_db
 from app.models.fournos_job import FournosJob
-from app.models.rhaiis_report import RhaiisReport
+from app.models.rhaiis_report import ReportCatalogState, RhaiisReport
 from app.schemas.ui_schema import ProjectUiSchema
+from app.services.fournos_db_service import upsert_job
 from app.services import project_ui_schema
 from app.services import rhaiis_reports as catalog
 
@@ -86,8 +94,6 @@ async def test_sync_and_session_protected_report_catalog(tmp_path, monkeypatch):
     })
     monkeypatch.setattr(catalog, "s3_client", lambda _: s3)
     monkeypatch.setattr(catalog, "AsyncSessionLocal", sessions)
-    monkeypatch.setattr(catalog, "last_sync", None)
-    monkeypatch.setattr(catalog, "scanned_terminal_jobs", set())
     monkeypatch.setattr(settings, "RHAIIS_REPORTS_S3_BUCKET", "test-reports")
 
     async def get_schema(project):
@@ -123,7 +129,7 @@ async def test_sync_and_session_protected_report_catalog(tmp_path, monkeypatch):
 
     try:
         async with engine.begin() as conn:
-            for model in (RhaiisReport, FournosJob):
+            for model in (ReportCatalogState, RhaiisReport, FournosJob):
                 await conn.run_sync(model.__table__.create)
 
         async with sessions() as db:
@@ -186,7 +192,7 @@ async def test_sync_and_session_protected_report_catalog(tmp_path, monkeypatch):
 
         report_id = hashlib.sha256(old_key.encode()).hexdigest()
         async with AsyncClient(app=app, base_url="http://testserver") as client:
-            for path in ("/reports", f"/reports/{report_id}", f"/reports/{report_id}/html"):
+            for path in ("/reports", "/reports/events", f"/reports/{report_id}", f"/reports/{report_id}/html"):
                 assert (await client.get(path)).status_code == 401
 
             client.cookies.set("session", create_session_token("viewer", "user"))
@@ -276,8 +282,6 @@ async def test_sync_keeps_readable_updates_and_reconciles_after_complete_scan(tm
     s3.objects[removed_key] = report
     monkeypatch.setattr(catalog, "s3_client", lambda _: s3)
     monkeypatch.setattr(catalog, "AsyncSessionLocal", sessions)
-    monkeypatch.setattr(catalog, "last_sync", None)
-    monkeypatch.setattr(catalog, "scanned_terminal_jobs", set())
 
     async def indexed():
         async with sessions() as db:
@@ -285,7 +289,7 @@ async def test_sync_keeps_readable_updates_and_reconciles_after_complete_scan(tm
 
     try:
         async with engine.begin() as conn:
-            for model in (RhaiisReport, FournosJob):
+            for model in (ReportCatalogState, RhaiisReport, FournosJob):
                 await conn.run_sync(model.__table__.create)
         assert await catalog.sync_reports("test-reports", "us-east-1")
 
@@ -304,4 +308,141 @@ async def test_sync_keeps_readable_updates_and_reconciles_after_complete_scan(tm
         assert await catalog.sync_reports("test-reports", "us-east-1")
         assert await indexed() == {before_key, denied_key, after_key}
     finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_catalog_emits_one_change_per_batch_and_none_for_identical_scans(tmp_path, monkeypatch):
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'events.db'}")
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    monkeypatch.setattr(catalog, "AsyncSessionLocal", sessions)
+    s3 = FakeS3()
+    monkeypatch.setattr(catalog, "s3_client", lambda _: s3)
+    hub = catalog.events
+    monkeypatch.setattr(hub, "loop", asyncio.get_running_loop())
+
+    async def scan(expect_change):
+        with hub.subscribe() as first, hub.subscribe() as second:
+            if s3.listing_fails:
+                with pytest.raises(ClientError):
+                    await catalog.sync_reports("test-reports", "us-east-1")
+            else:
+                await catalog.sync_reports("test-reports", "us-east-1")
+            await asyncio.sleep(0)
+            assert first.is_set() == second.is_set() == expect_change
+
+    try:
+        async with engine.begin() as conn:
+            for model in (ReportCatalogState, RhaiisReport, FournosJob):
+                await conn.run_sync(model.__table__.create)
+        await scan(True)
+        await scan(False)
+        for filename in ["first", "second"]:
+            s3.objects[f"{catalog.PREFIX}{filename}.html"] = (LEGACY, datetime.now(timezone.utc), None)
+        await scan(True)
+        await scan(False)
+        del s3.objects[f"{catalog.PREFIX}second.html"]
+        await scan(True)
+        s3.listing_fails = True
+        await scan(True)
+        await scan(False)
+        s3.listing_fails = False
+        await scan(True)
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(not os.getenv("REPORT_EVENTS_TEST_DATABASE_URL"), reason="requires PostgreSQL")
+async def test_job_commit_publishes_ready_report_over_http_stream(monkeypatch):
+    """Exercise the real job write, S3 index, PostgreSQL listener, SSE and filtered API."""
+    url = os.environ["REPORT_EVENTS_TEST_DATABASE_URL"]
+    schema = "reports_test_" + uuid4().hex
+    engine = create_async_engine(url, connect_args={"server_settings": {"search_path": schema}})
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    s3 = FakeS3()
+    monkeypatch.setattr(catalog, "s3_client", lambda _: s3)
+    monkeypatch.setattr(catalog, "AsyncSessionLocal", sessions)
+    monkeypatch.setattr(settings, "RHAIIS_REPORTS_S3_BUCKET", "test-reports")
+    monkeypatch.setattr(settings, "RHAIIS_REPORTS_SYNC_SECONDS", 600)
+
+    app = FastAPI()
+    app.include_router(router, prefix="/reports")
+
+    async def db_dependency():
+        async with sessions() as db:
+            yield db
+
+    app.dependency_overrides[get_db] = db_dependency
+
+    async def no_schema(_):
+        return None
+
+    monkeypatch.setattr(project_ui_schema, "get_schema", no_schema)
+
+    async def status(client):
+        response = await client.get("/reports", params={"q": "example-job", "include_no_report": 1})
+        response.raise_for_status()
+        return [row["status"] for row in response.json()["reports"]]
+
+    async def next_event(lines):
+        async with asyncio.timeout(6):
+            async for line in lines:
+                if line == "data: changed":
+                    return
+        pytest.fail("subscription ended unexpectedly")
+
+    tasks = []
+    server = uvicorn.Server(uvicorn.Config(app, lifespan="off", log_level="error"))
+    try:
+        async with engine.begin() as conn:
+            await conn.execute(CreateSchema(schema))
+            await conn.run_sync(Base.metadata.create_all)
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            serving = asyncio.create_task(server.serve(sockets=[sock]))
+            tasks.append(serving)
+            async with asyncio.timeout(5):
+                while not server.started:
+                    await asyncio.sleep(0.01)
+            tasks.append(asyncio.create_task(catalog.events.run(
+                "test-reports", partial(catalog.sync_reports, "test-reports", "test"), url,
+            )))
+            async with AsyncClient(base_url=f"http://127.0.0.1:{sock.getsockname()[1]}") as client:
+                assert (await client.get("/reports/events")).status_code == 401
+                client.cookies.set("session", create_session_token("viewer", "user"))
+                async with client.stream("GET", "/reports/events") as response:
+                    assert response.status_code == 200
+                    assert response.headers["x-accel-buffering"] == "no"
+                    lines = response.aiter_lines()
+                    await next_event(lines)
+                    fields = dict(name="example-job", project="rhaiis", cluster="zeus",
+                                  config_overrides={"rhaiis.agent_analysis.enabled": True})
+                    async with sessions.begin() as db:
+                        await upsert_job(db, status="Running", **fields)
+                    async with asyncio.timeout(6):
+                        while await status(client) != ["generating"]:
+                            await next_event(lines)
+                    # The report has an opaque filename. Only its metadata links it to the job.
+                    s3.objects[f"{catalog.PREFIX}opaque.html"] = (
+                        LEGACY, datetime.now(timezone.utc), {"job": "example-job", "model": "Example"},
+                    )
+                    async with sessions.begin() as db:
+                        await upsert_job(db, status="Succeeded", completed_at=datetime.now(timezone.utc), **fields)
+                    async with asyncio.timeout(6):
+                        while True:
+                            await next_event(lines)
+                            if await status(client) == ["ready"]:
+                                break
+                async with client.stream("GET", "/reports/events") as reconnected:
+                    await next_event(reconnected.aiter_lines())
+                    assert await status(client) == ["ready"]
+            server.should_exit = True
+            await asyncio.wait_for(serving, 5)
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        async with engine.begin() as conn:
+            await conn.execute(DropSchema(schema, cascade=True, if_exists=True))
         await engine.dispose()
