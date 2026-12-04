@@ -259,6 +259,13 @@ The **Schedules/Locks** tab has two views:
 The cluster scheduling overview combines current jobs, recurring jobs, and
 locks so a user can assess availability before submitting or scheduling work.
 
+## Results
+
+Open **Results → RHAIIS analysis reports** and sign in to search published
+reports by model, version, or Forge job. Select **Open report** to read the
+analysis and its notes. Existing links from Forge notifications still open the
+same report.
+
 ## Hearth Integration
 
 Hearth provides GPU inventory discovery from a management cluster running the Hearth operator.

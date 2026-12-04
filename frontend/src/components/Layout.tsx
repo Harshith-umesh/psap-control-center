@@ -33,6 +33,7 @@ import {
   FireIcon,
 } from '@heroicons/react/24/outline'
 import clsx from 'clsx'
+import { REPORTS_PATH } from '../utils/rhaiisReportLinks'
 import toast from 'react-hot-toast'
 import { version as releaseVersion } from '../../package.json'
 import LoginModal from './LoginModal'
@@ -403,6 +404,11 @@ export default function Layout() {
         <SidebarSection name="Results" icon={ChartBarIcon} expanded={sidebar.isExpanded('performance')}
           disabled={sidebar.busy} onToggle={() => sidebar.toggle('performance')}
           page={{ href: '/results', badge: 'Soon', onNavigate }}>
+          <li>
+            <NavLink to={REPORTS_PATH} onClick={onNavigate} className={({ isActive }) => subnavClass(isActive)}>
+              RHAIIS analysis reports
+            </NavLink>
+          </li>
           {inferenceDashboards.map(link => <ExternalSidebarLink key={link.name} {...link} onNavigate={onNavigate} />)}
         </SidebarSection>
         <SidebarSection name="Tools" icon={WrenchScrewdriverIcon} expanded={sidebar.isExpanded('tools')}

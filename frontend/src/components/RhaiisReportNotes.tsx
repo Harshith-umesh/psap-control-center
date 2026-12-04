@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { Link } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { rhaiisReportsApi, type RhaiisReportNote, type RhaiisReportNoteBody } from '../services/api'
-import { reportNotePath, reportReference } from '../utils/rhaiisReportLinks'
+import { reportPath, reportReference } from '../utils/rhaiisReportLinks'
 
 const emptyDraft: RhaiisReportNoteBody = { body: '', section: '' }
 const buttonClass = 'rounded border border-gray-300 px-2 py-1 text-xs font-medium hover:bg-gray-50 disabled:opacity-50'
@@ -92,7 +92,7 @@ export default function RhaiisReportNotes({ reportId, viewer, focus }: {
   }
 
   async function copyLink(noteId: string) {
-    const link = new URL(reportNotePath(reportId, noteId), window.location.origin).href
+    const link = new URL(reportPath(reportId, noteId), window.location.origin).href
     setManualLink('')
     try {
       await navigator.clipboard.writeText(link)

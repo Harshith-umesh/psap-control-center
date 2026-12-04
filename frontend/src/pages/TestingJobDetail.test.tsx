@@ -42,7 +42,7 @@ it('shows the linked report context on the job page when local history is missin
   </QueryClientProvider>)
   expect(await screen.findByRole('heading', { name: 'demo' })).toBeVisible()
   expect(screen.getByText('Job history is unavailable in this Control Center.')).toBeVisible()
-  expect(screen.getByRole('link', { name: 'Back to report' })).toHaveAttribute('href', `/testing?tab=reports&report=${id}`)
+  expect(screen.getByRole('link', { name: 'Back to report' })).toHaveAttribute('href', `/results/rhaiis-analysis-reports?report=${id}`)
   await act(async () => { vi.advanceTimersByTime(10_000) })
   expect(getJob).toHaveBeenCalledTimes(1)
   expect(screen.getByRole('link', { name: 'Back to report' })).toBeVisible()

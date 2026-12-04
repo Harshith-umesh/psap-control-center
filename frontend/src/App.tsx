@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from 'react'
 import { isAxiosError } from 'axios'
-import { Routes, Route, Navigate, Link, useNavigate } from 'react-router-dom'
+import { Routes, Route, Navigate, Link, useLocation, useNavigate } from 'react-router-dom'
 import Layout from './components/Layout'
 import Dashboard from './pages/Dashboard'
 import Clusters from './pages/Clusters'
@@ -11,9 +11,11 @@ import Testing from './pages/Testing'
 import TestingJobDetail from './pages/TestingJobDetail'
 import ScheduleRuns from './pages/ScheduleRuns'
 import Results from './pages/Results'
+import RhaiisReports from './components/RhaiisReports'
+import { REPORTS_PATH, reportCatalogPath } from './utils/rhaiisReportLinks'
 import Settings from './pages/Settings'
 import CostExplorer from './pages/CostExplorer'
-import { clearSession, getSession, isAdmin, setSession } from './stores/authStore'
+import { clearSession, getSession, isAdmin, isAuthenticated, setSession } from './stores/authStore'
 import { authApi, consumeReportLoginDestination } from './services/api'
 import toast from 'react-hot-toast'
 
@@ -53,6 +55,13 @@ function consumeOAuthCallback() {
 // Consume OAuth parameters before React renders so child data requests cannot
 // copy the authorization code or state into their Referer header.
 const oauthCallback = consumeOAuthCallback()
+
+function TestingRoute() {
+  const { search, hash } = useLocation()
+  const params = new URLSearchParams(search)
+  if (params.get('tab') === 'reports') return <Navigate to={reportCatalogPath(params) + hash} replace />
+  return <Testing />
+}
 
 function NotFound() {
   return (
@@ -126,10 +135,11 @@ function App() {
         <Route path="clusters/:id" element={<ClusterDetail />} />
         <Route path="reservations" element={<Reservations />} />
         <Route path="calendar" element={<Calendar />} />
-        <Route path="testing" element={<Testing />} />
+        <Route path="testing" element={<TestingRoute />} />
         <Route path="testing/jobs/:name" element={<TestingJobDetail />} />
         <Route path="testing/schedules/:name/runs" element={<ScheduleRuns />} />
         <Route path="results" element={<Results />} />
+        <Route path={REPORTS_PATH} element={<RhaiisReports authenticated={isAuthenticated()} />} />
         <Route path="cost-explorer" element={isAdmin() ? <CostExplorer /> : <Navigate to="/dashboard" replace />} />
         <Route path="settings" element={<Settings />} />
         <Route path="*" element={<NotFound />} />

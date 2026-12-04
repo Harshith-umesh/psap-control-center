@@ -16,9 +16,9 @@ function Address() {
   return <output aria-label="Current query">{useLocation().search}</output>
 }
 
-function renderReports(authenticated: boolean, query = '?tab=reports') {
+function renderReports(authenticated: boolean, query = '') {
   return render(
-    <MemoryRouter initialEntries={[`/testing${query}`]}>
+    <MemoryRouter initialEntries={[`/results/rhaiis-analysis-reports${query}`]}>
       <QueryClientProvider client={new QueryClient()}>
         <RhaiisReports authenticated={authenticated} />
         <Address />
@@ -89,7 +89,7 @@ it('shows unpublished runs only on request and keeps the visibility in the URL',
     if (include_no_report && !status) reports.push(unpublished)
     return { reports, total: reports.length, facets: {}, last_synced: null, sync_delayed: false }
   })
-  renderReports(true, '?tab=reports&report_q=rhaiis')
+  renderReports(true, '?report_q=rhaiis')
   expect(await screen.findByText('Queued')).toBeVisible()
   expect(screen.queryByText('No report published')).not.toBeInTheDocument()
   expect(list).toHaveBeenLastCalledWith(expect.objectContaining({ include_no_report: 0, q: 'rhaiis' }), expect.anything())
@@ -127,7 +127,7 @@ it('links to the internal job page from the catalog and viewer when history is m
 
 it('keeps the report and its HTML behind sign-in even for a direct link', () => {
   const get = vi.spyOn(rhaiisReportsApi, 'get')
-  renderReports(false, `?tab=reports&report=${report.id}`)
+  renderReports(false, `?report=${report.id}`)
   expect(screen.getByText('Sign in to view reports.')).toBeVisible()
   expect(get).not.toHaveBeenCalled()
   expect(rhaiisReportsApi.notes).not.toHaveBeenCalled()
@@ -137,32 +137,34 @@ it('keeps the report and its HTML behind sign-in even for a direct link', () => 
 it('restores a filtered Reports destination after Google sign-in', () => {
   const key = 'rhaiis-report-after-login'
   window.sessionStorage.setItem(key, `tab=reports&report=${report.id}&report_model=example%2Fmodel&report_baseline=3.6.0&report_page=2`)
-  expect(consumeReportLoginDestination()).toBe(`/testing?tab=reports&report=${report.id}&report_model=example%2Fmodel&report_baseline=3.6.0&report_page=2`)
+  expect(consumeReportLoginDestination()).toBe(`/results/rhaiis-analysis-reports?report=${report.id}&report_model=example%2Fmodel&report_baseline=3.6.0&report_page=2`)
   expect(consumeReportLoginDestination()).toBeUndefined()
+  window.sessionStorage.setItem(key, '')
+  expect(consumeReportLoginDestination()).toBe('/results/rhaiis-analysis-reports')
   window.sessionStorage.setItem(key, 'tab=reports&report=invalid')
   expect(consumeReportLoginDestination()).toBeUndefined()
   window.sessionStorage.setItem(key, 'tab=reports&report_status=ready')
-  expect(consumeReportLoginDestination()).toBe('/testing?tab=reports&report_status=ready')
+  expect(consumeReportLoginDestination()).toBe('/results/rhaiis-analysis-reports?report_status=ready')
 })
 
 
 it('shows a linked note on an archived report, links to other reports, and posts notes', async () => {
   const noteId = 'a050d9a7-54c3-426c-921a-5887ffff163a'
   const otherReportId = 'b'.repeat(64)
-  const referenced = `/testing?tab=reports&report=${otherReportId}`
+  const referenced = `/results/rhaiis-analysis-reports?report=${otherReportId}`
   const noteReference = `${referenced}&note=56b3ec7c-ece9-4cb2-8d87-693c2d591ce0`
   vi.spyOn(rhaiisReportsApi, 'list').mockResolvedValue({
     reports: [], total: 0, facets: {}, last_synced: null, sync_delayed: false,
   })
   vi.spyOn(rhaiisReportsApi, 'get').mockResolvedValue({ ...report, has_job: false })
   const note = {
-    id: noteId, author: 'A teammate', body: `Compare ${referenced} with ${noteReference}. <b>Literal text</b>`,
+    id: noteId, author: 'A teammate', body: `Compare /testing?tab=reports&report=${otherReportId} with ${noteReference}. <b>Literal text</b>`,
     section: 'Throughput chart', created_at: report.timestamp, updated_at: null,
     can_edit: false, can_delete: false,
   }
   vi.mocked(rhaiisReportsApi.notes).mockResolvedValue({ notes: [], focused_note: note, has_more: false })
   const add = vi.spyOn(rhaiisReportsApi, 'addNote').mockResolvedValue(note)
-  renderReports(true, `?tab=reports&report=${report.id}&note=${noteId}`)
+  renderReports(true, `?report=${report.id}&note=${noteId}`)
 
   const article = within(await screen.findByRole('article', { name: 'Linked note by A teammate' }))
   expect(rhaiisReportsApi.notes).toHaveBeenCalledWith(report.id, 1, noteId, expect.anything())
@@ -174,7 +176,7 @@ it('shows a linked note on an archived report, links to other reports, and posts
   expect(article.queryByRole('button', { name: 'Delete' })).toBeNull()
   fireEvent.click(article.getByRole('button', { name: 'Copy link' }))
   expect(await screen.findByLabelText('Copy this note link')).toHaveValue(
-    `${window.location.origin}/testing?tab=reports&report=${report.id}&note=${noteId}`,
+    `${window.location.origin}/results/rhaiis-analysis-reports?report=${report.id}&note=${noteId}`,
   )
 
   fireEvent.change(screen.getByLabelText('Section or chart (optional)'), { target: { value: 'Throughput' } })
@@ -193,7 +195,7 @@ it('restores a valid note link after Google sign-in', () => {
   const key = 'rhaiis-report-after-login'
   const query = `tab=reports&report=${report.id}`
   window.sessionStorage.setItem(key, `${query}&note=${noteId}`)
-  expect(consumeReportLoginDestination()).toBe(`/testing?${query}&note=${noteId}`)
+  expect(consumeReportLoginDestination()).toBe(`/results/rhaiis-analysis-reports?report=${report.id}&note=${noteId}`)
   window.sessionStorage.setItem(key, `${query}&note=invalid`)
-  expect(consumeReportLoginDestination()).toBe(`/testing?${query}`)
+  expect(consumeReportLoginDestination()).toBe(`/results/rhaiis-analysis-reports?report=${report.id}`)
 })
