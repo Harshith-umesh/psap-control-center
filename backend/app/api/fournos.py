@@ -2102,8 +2102,27 @@ def _apply_scheduling(spec: dict, schedule: str, scheduled_start_time: Optional[
         spec["scheduledStartTime"] = scheduled_start_time
 
 
+async def _verify_llm_d_gpu_reservation(cluster_name: str, gpu_type: str, gpu_count: int) -> None:
+    if gpu_count < 1:
+        raise HTTPException(400, "GPU count must be at least 1")
+    if not settings.HEARTH_ENABLED:
+        raise HTTPException(503, "Hearth is unavailable")
+    try:
+        cluster = await asyncio.to_thread(get_hearth_service().get_cluster, cluster_name)
+    except Exception as exc:
+        raise HTTPException(503, "Could not verify the selected Hearth cluster") from exc
+    if cluster is None:
+        raise HTTPException(409, "The selected cluster is no longer in Hearth")
+    gpus = cluster.hardware.gpus if cluster.hardware else []
+    capacity = sum(gpu.count for gpu in gpus if gpu.short_name.strip().casefold() == gpu_type and gpu.count > 0)
+    if gpu_count > capacity:
+        raise HTTPException(409, f"Hearth reports {capacity} {gpu_type} GPUs on {cluster_name}, but {gpu_count} were requested")
+
+
 @router.post("/submit", response_model=SubmitJobResponse)
 async def submit_job(req: SubmitJobRequest, user=Depends(require_auth)):
+    if req.project == "llm_d" and req.verify_hearth_target and req.gpu_type:
+        await _verify_llm_d_gpu_reservation(req.cluster, req.gpu_type, req.gpu_count)
     config_overrides = project_adapters.normalize_overrides(
         req.project, dict(req.config_overrides)
     )

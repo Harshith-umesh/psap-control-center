@@ -20,6 +20,7 @@ export default function ClusterCombobox({
   clusterOptions,
   clusterOptionsLoading = false,
   clusterOptionsUnavailable = false,
+  allowUnlisted = false,
   emptyStateMessage = 'No registered clusters are available.',
 }: {
   value: string
@@ -36,6 +37,7 @@ export default function ClusterCombobox({
   clusterOptions?: ClusterPickerOption[]
   clusterOptionsLoading?: boolean
   clusterOptionsUnavailable?: boolean
+  allowUnlisted?: boolean
   emptyStateMessage?: string
 }) {
   const { data: clustersData } = useClusters(false, clusterOptions === undefined)
@@ -67,7 +69,7 @@ export default function ClusterCombobox({
     if (!q) return compatibleClusters
     return compatibleClusters.filter((c) => c.name.toLowerCase().includes(q))
   }, [compatibleClusters, query])
-  const isConstrained = !!allowedClusterNames?.length || !!allowedGpuTypes?.length || clusterOptions !== undefined
+  const isConstrained = !allowUnlisted && (!!allowedClusterNames?.length || !!allowedGpuTypes?.length || clusterOptions !== undefined)
 
   useEffect(() => {
     const onClickOutside = (e: MouseEvent) => {

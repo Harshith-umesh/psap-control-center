@@ -886,6 +886,7 @@ export interface SubmitJobRequest {
   priority?: string
   gpu_type?: string
   gpu_count?: number
+  verify_hearth_target?: boolean
   /** ISO 8601 UTC — mutually exclusive with `schedule`. Job stays Scheduled until this time. */
   scheduled_start_time?: string | null
   /** Cron expression, UTC — mutually exclusive with `scheduled_start_time`. Makes this a recurring template. */

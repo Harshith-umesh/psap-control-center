@@ -22,6 +22,79 @@ function submitClient() {
   return client
 }
 
+it.each([
+  { schema: true, cluster: 'janus', gpuType: 'h200', gpuCount: 8 },
+  { schema: true, cluster: 'b200', gpuType: 'b200', gpuCount: 4 },
+  { schema: true, cluster: 'dodo', gpuType: '', gpuCount: 0 },
+  { schema: false, cluster: 'janus', gpuType: 'h200', gpuCount: 2 },
+])('previews and submits the llm-d reservation for $cluster (schema $schema)', async ({ schema, cluster, gpuType, gpuCount }) => {
+  const client = submitClient()
+  client.setQueryData(['forge-projects'], [{ name: 'llm_d' }])
+  client.setQueryData(['clusters', { activeOnly: false }], { clusters: [
+    { id: 'dodo', name: 'dodo', gpu_type: 'NVIDIA H100 80GB HBM3' },
+  ], total: 1 })
+  client.setQueryData(['hearthClusters'], { available: true, clusters: [
+    { name: 'janus', hardware: { gpus: [{ short_name: 'h200', model: 'NVIDIA-H200', vendor: 'nvidia', count: 16 }] } },
+    { name: 'b200', hardware: { gpus: [
+      { short_name: 'a100', model: 'NVIDIA-A100', vendor: 'nvidia', count: 55 },
+      { short_name: 'b200', model: 'NVIDIA-B200', vendor: 'nvidia', count: 16 },
+    ] } },
+    { name: 'dodo' },
+  ] })
+  client.setQueryData(['project-ui-schema', 'llm_d'], schema ? {
+    found: true,
+    ui_schema: {
+      project: 'llm_d', modes: [{ id: 'single', label: 'Single', kind: 'form', quick_presets: [], pipelines: [], sections: [] }],
+    },
+  } : { found: false })
+  vi.spyOn(fournosApi, 'getClusterOverview').mockImplementation(async name => ({
+    cluster: name, locks: [], current_jobs: [], recurring_jobs: [],
+  }))
+  const submit = vi.spyOn(fournosApi, 'submitJob').mockResolvedValue({
+    status: 'ok', job_name: 'llm-d-test', redirect: '/testing/jobs/llm-d-test',
+  })
+  render(<QueryClientProvider client={client}>
+    <MemoryRouter initialEntries={['/testing?tab=submit&submit_type=forge&submit_step=2']}>
+      <Testing />
+    </MemoryRouter>
+  </QueryClientProvider>)
+
+  const project = screen.getByRole<HTMLOptionElement>('option', { name: 'llm_d' }).parentElement!
+  fireEvent.change(project, { target: { value: 'llm_d' } })
+  fireEvent.focus(screen.getByPlaceholderText('Search or type a cluster name...'))
+  fireEvent.click(await screen.findByRole('button', { name: new RegExp(`^${cluster}\\s`) }))
+  const type = screen.getByRole('combobox', { name: 'GPU type' })
+  const next = screen.getByRole('button', { name: 'Next: Project Details' })
+  if (gpuType) {
+    if (cluster === 'b200') expect(type).toHaveTextContent('NVIDIA-A100 (a100)')
+    fireEvent.change(type, { target: { value: gpuType } })
+    const count = screen.getByRole('spinbutton', { name: 'GPU count' })
+    fireEvent.change(count, { target: { value: '17' } })
+    expect(next).toBeDisabled()
+    fireEvent.change(count, { target: { value: String(gpuCount) } })
+  } else {
+    expect(type).toHaveValue('')
+    expect(type).not.toHaveTextContent('H100')
+    expect(screen.queryByRole('spinbutton', { name: 'GPU count' })).toBeNull()
+  }
+
+  fireEvent.click(next)
+  fireEvent.click(await screen.findByRole('button', { name: 'Next: Review' }))
+  const preview = load(screen.getByText(/apiVersion: fournos.dev/).textContent || '')
+  expect(preview).toHaveProperty(['spec', 'cluster'], cluster)
+  if (gpuType) expect(preview).toHaveProperty(['spec', 'hardware'], { gpuType, gpuCount })
+  else expect(preview).not.toHaveProperty(['spec', 'hardware'])
+
+  fireEvent.click(screen.getByRole('button', { name: 'Submit Job' }))
+  await waitFor(() => expect(submit).toHaveBeenCalledTimes(1))
+  const request = submit.mock.calls[0][0]
+  expect(request.cluster).toBe(cluster)
+  if (gpuType) expect(request).toMatchObject({
+    gpu_type: gpuType, gpu_count: gpuCount, verify_hearth_target: true,
+  })
+  else expect(request).not.toHaveProperty('gpu_type')
+})
+
 it('keeps project settings when editing Basics and resets them when choosing a different project', async () => {
   const client = submitClient()
   client.setQueryData(['forge-projects'], [{ name: 'first' }, { name: 'second' }])

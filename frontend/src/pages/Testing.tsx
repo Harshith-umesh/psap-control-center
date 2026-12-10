@@ -39,6 +39,7 @@ import WizardSteps from '../components/WizardSteps'
 import ReviewRow, { ReviewSection } from '../components/ReviewRow'
 import YamlPreview from '../components/YamlPreview'
 import SearchableSelect from '../components/SearchableSelect'
+import LlmDGpuReservation, { llmDGpuOptions } from '../components/LlmDGpuReservation'
 import EditableCombobox from '../components/EditableCombobox'
 import { getForgeProjectUiSettings } from '../projects/rhaiis'
 import { buildSingleJobPreview, toYamlPreview, withVersionOverride } from '../utils/fournosJobPreview'
@@ -616,6 +617,8 @@ function SubmitForm({ onSubmitted }: { onSubmitted?: (name: string) => void }) {
   // driven by the `step` state below, and never its own nested wizard).
   const [project, setProject] = useState('')
   const [cluster, setCluster] = useState('')
+  const [llmDGpuType, setLlmDGpuType] = useState('')
+  const [llmDGpuCount, setLlmDGpuCount] = useState('1')
   const [rhaiisPipelineSetupTarget, setRhaiisPipelineSetupTarget] = useState<HTMLDivElement | null>(null)
   const [matrixClusterConstraints, setMatrixClusterConstraints] = useState<MatrixClusterConstraints | null>(null)
   const [rhaiisCptMode, setRhaiisCptMode] = useState(false)
@@ -649,11 +652,12 @@ function SubmitForm({ onSubmitted }: { onSubmitted?: (name: string) => void }) {
   const dynamicSchema = uiSchemaResp?.found ? uiSchemaResp.ui_schema : null
   const useHearthForRhaiis = jobType === 'forge' && project === 'rhaiis'
   const useHearthForCpt = useHearthForRhaiis && rhaiisCptMode
+  const isLlmD = jobType === 'forge' && project === 'llm_d'
   const {
     data: hearthClustersData,
     isLoading: hearthClustersLoading,
     isError: hearthClustersError,
-  } = useHearthClusters(useHearthForRhaiis)
+  } = useHearthClusters(useHearthForRhaiis || isLlmD)
   const hearthClusterOptions = useMemo(
     () => getHearthClusterOptions(hearthClustersData?.clusters || []),
     [hearthClustersData],
@@ -676,9 +680,21 @@ function SubmitForm({ onSubmitted }: { onSubmitted?: (name: string) => void }) {
   )
   const hearthClustersUnavailable = hearthClustersError
     || (!!hearthClustersData && !hearthClustersData.available)
+  const llmDCluster = isLlmD && hearthClustersData?.available && !hearthClustersError
+    ? hearthClustersData.clusters.find((option) => normalizeClusterName(option.name) === normalizeClusterName(cluster))
+    : undefined
+  const llmDOptions = llmDGpuOptions(llmDCluster?.hardware?.gpus ?? [])
+  const llmDSelectedGpu = llmDOptions.find((option) => option.type === llmDGpuType)
+  const llmDCount = Number(llmDGpuCount)
+  const gpuReservationValid = !isLlmD || !llmDGpuType || (
+    !!llmDSelectedGpu && Number.isInteger(llmDCount) && llmDCount >= 1 && llmDCount <= llmDSelectedGpu.count
+  )
+  const llmDReservation = isLlmD && llmDGpuType && gpuReservationValid
+    ? { gpu_type: llmDGpuType, gpu_count: llmDCount, verify_hearth_target: true }
+    : undefined
   const submissionCluster = useHearthForRhaiis
     ? (hearthClustersData?.available && !hearthClustersError ? selectedHearthCluster?.name || '' : '')
-    : cluster
+    : llmDCluster?.name ?? cluster
 
   useEffect(() => {
     const stage = submitFlowStage(submitSearchParams)
@@ -741,7 +757,9 @@ function SubmitForm({ onSubmitted }: { onSubmitted?: (name: string) => void }) {
     () => registeredClusters?.clusters.find((item: Cluster) => item.name === cluster),
     [registeredClusters, cluster]
   )
-  const selectedCluster = useHearthForRhaiis ? selectedHearthCluster : registeredSelectedCluster
+  const selectedCluster = useHearthForRhaiis
+    ? selectedHearthCluster
+    : (llmDCluster && hearthClusterOptions.find((option) => option.name === llmDCluster.name)) || registeredSelectedCluster
   const matrixClusterValid = !!matrixClusterConstraints && !!submissionCluster
 
   // Any project that publishes a projects/<name>/ui/submit.yaml in Forge
@@ -775,6 +793,8 @@ function SubmitForm({ onSubmitted }: { onSubmitted?: (name: string) => void }) {
 
   const handleProjectChange = (name: string) => {
     setProject(name)
+    setLlmDGpuType('')
+    setLlmDGpuCount('1')
     setPipeline(getForgeProjectUiSettings(name).defaultPipeline)
     setPriority('manual')
     setPreset('')
@@ -836,7 +856,7 @@ function SubmitForm({ onSubmitted }: { onSubmitted?: (name: string) => void }) {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!submissionCluster.trim()) return
+    if (!submissionCluster.trim() || !gpuReservationValid) return
     const overrides = configOverrides
 
     try {
@@ -857,6 +877,7 @@ function SubmitForm({ onSubmitted }: { onSubmitted?: (name: string) => void }) {
         use_latest_main: useLatestMain,
         schedule: scheduling.mode === 'recurring' ? scheduling.scheduleUtc : '',
         scheduled_start_time: scheduling.mode === 'defer' ? scheduling.scheduledStartTimeUtc : null,
+        ...llmDReservation,
       })
       onSubmitted?.(result.job_name)
     } catch {
@@ -1098,15 +1119,22 @@ function SubmitForm({ onSubmitted }: { onSubmitted?: (name: string) => void }) {
               </label>
               <ClusterCombobox
                 value={cluster}
-                onChange={setCluster}
+                onChange={(value) => {
+                  setCluster(value)
+                  if (isLlmD && normalizeClusterName(value) !== normalizeClusterName(cluster)) {
+                    setLlmDGpuType('')
+                    setLlmDGpuCount('1')
+                  }
+                }}
                 required
                 inputClassName="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm"
-                clusterOptions={useHearthForRhaiis ? clusterOptions : undefined}
-                clusterOptionsLoading={useHearthForRhaiis && hearthClustersLoading}
+                clusterOptions={useHearthForRhaiis ? clusterOptions : isLlmD && !hearthClustersUnavailable ? hearthClusterOptions : undefined}
+                clusterOptionsLoading={(useHearthForRhaiis || isLlmD) && hearthClustersLoading}
                 clusterOptionsUnavailable={useHearthForRhaiis && hearthClustersUnavailable}
+                allowUnlisted={isLlmD}
                 emptyStateMessage={useHearthForCpt
                   ? 'No Hearth clusters match the selected CPT pipeline.'
-                  : 'No RHAIIS clusters are available from Hearth.'}
+                  : isLlmD ? 'No clusters are available from Hearth.' : 'No RHAIIS clusters are available from Hearth.'}
               />
               {useHearthForRhaiis && !useHearthForCpt && hearthClustersData?.available && cluster.trim() && !submissionCluster && (
                 <p className="mt-1 text-xs font-medium text-amber-700">Select a cluster ID from Hearth.</p>
@@ -1168,6 +1196,11 @@ function SubmitForm({ onSubmitted }: { onSubmitted?: (name: string) => void }) {
               </p>
             </div>
 
+            {isLlmD && (
+              <LlmDGpuReservation options={llmDOptions} type={llmDGpuType} count={llmDGpuCount}
+                valid={gpuReservationValid} onCountChange={setLlmDGpuCount}
+                onTypeChange={(value) => { setLlmDGpuType(value); setLlmDGpuCount('1') }} />
+            )}
             <div className="flex items-end">
               <label className="flex items-center gap-2 text-sm text-gray-700">
                 <input type="checkbox" checked={exclusive} onChange={(e) => setExclusive(e.target.checked)} className="rounded border-gray-300 text-indigo-600" />
@@ -1404,7 +1437,7 @@ function SubmitForm({ onSubmitted }: { onSubmitted?: (name: string) => void }) {
               </button>
               <button
                 type="button"
-                disabled={!project || !cluster.trim() || !owner.trim() || !buildSourceValid}
+                disabled={!project || !cluster.trim() || !owner.trim() || !buildSourceValid || !gpuReservationValid}
                 onClick={() => navigateSubmitStage('forge', 3)}
                 title={!owner.trim() ? 'Sign in to submit a job' : !buildSourceValid ? `${projectUiSettings.buildSourceLabel} is required` : undefined}
                 className="inline-flex items-center gap-2 rounded-md bg-indigo-600 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:bg-indigo-500 disabled:opacity-50"
@@ -1443,6 +1476,8 @@ function SubmitForm({ onSubmitted }: { onSubmitted?: (name: string) => void }) {
           onMatrixConstraintsChange={setMatrixClusterConstraints}
           onRhaiisCptModeChange={handleRhaiisCptModeChange}
           matrixClusterValid={useHearthForCpt ? matrixClusterValid : undefined}
+          llmDReservation={llmDReservation}
+          gpuReservationValid={gpuReservationValid}
           onOpenScheduleModal={() => setScheduleModalOpen(true)}
           matrixPipelinePortalTarget={rhaiisSinglePage ? rhaiisPipelineSetupTarget : null}
         />
@@ -1510,7 +1545,8 @@ function SubmitForm({ onSubmitted }: { onSubmitted?: (name: string) => void }) {
           <div className="space-y-4 min-w-0">
             <ReviewSection title="Basics">
               <ReviewRow label="Project" value={project} missing={!project} />
-              <ReviewRow label="Cluster" value={cluster} missing={!cluster.trim()} />
+              <ReviewRow label="Cluster" value={submissionCluster} missing={!submissionCluster.trim()} />
+              {isLlmD && <ReviewRow label="GPU reservation" value={llmDReservation ? `${llmDReservation.gpu_count} × ${llmDReservation.gpu_type}` : 'None'} />}
               <ReviewRow label="Pipeline" value={pipeline} />
               {owner && <ReviewRow label="Requested by" value={owner} />}
               <ReviewRow label="Priority" value={priority || 'Cluster default (no priority class)'} />
@@ -1569,7 +1605,7 @@ function SubmitForm({ onSubmitted }: { onSubmitted?: (name: string) => void }) {
                   <ClockIcon className="h-4 w-4" />
                   Defer / Set Recurring…
                 </button>
-                <button type="submit" disabled={submitJob.isPending || !project || !cluster.trim() || !owner.trim() || !buildSourceValid} className="inline-flex items-center gap-2 rounded-md bg-indigo-600 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:bg-indigo-500 disabled:opacity-50">
+                <button type="submit" disabled={submitJob.isPending || !project || !cluster.trim() || !owner.trim() || !buildSourceValid || !gpuReservationValid} className="inline-flex items-center gap-2 rounded-md bg-indigo-600 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:bg-indigo-500 disabled:opacity-50">
                   {submitJob.isPending ? <ArrowPathIcon className="h-4 w-4 animate-spin" /> : <PlayIcon className="h-4 w-4" />}
                   Submit Job
                 </button>
@@ -1582,7 +1618,9 @@ function SubmitForm({ onSubmitted }: { onSubmitted?: (name: string) => void }) {
               yaml={toYamlPreview(
                 buildSingleJobPreview({
                   project,
-                  cluster,
+                  cluster: submissionCluster,
+                  gpuType: llmDReservation?.gpu_type,
+                  gpuCount: llmDReservation?.gpu_count,
                   pipeline,
                   owner,
                   priority,

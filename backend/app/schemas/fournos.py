@@ -452,6 +452,7 @@ class SubmitJobRequest(BaseModel):
     priority: Optional[str] = None
     gpu_type: str = ""
     gpu_count: int = 1
+    verify_hearth_target: bool = False
     # Scheduling — mirrors FournosJob's own spec.schedule / scheduledStartTime
     # (see fournos/manifests/crd.yaml) exactly; the Control Center is just a
     # UTC-converting UI on top, mutually exclusive same as the CRD itself.

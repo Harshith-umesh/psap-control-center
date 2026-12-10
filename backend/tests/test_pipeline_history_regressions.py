@@ -22,6 +22,7 @@ from app.schemas.fournos import (
     SubmitMatrixModelInput,
     SubmitMatrixRequest,
 )
+from app.schemas.hearth import HearthClusterResponse
 
 
 class _AsyncContext:
@@ -1276,3 +1277,50 @@ async def test_archived_namespace_survives_config_changes_and_missing_watch_meta
         assert "namespace" not in legacy["job"]["metadata"]
     finally:
         await engine.dispose()
+
+
+@pytest.mark.parametrize(("gpu_type", "gpu_count", "error"), [
+    ("h200", 8, None),
+    ("", 1, None),
+    ("amd", 1, 409),
+    ("h200", 17, 409),
+    ("h200", 0, 400),
+])
+def test_llm_d_submission_checks_the_selected_hearth_gpu_reservation(
+    monkeypatch, gpu_type, gpu_count, error,
+):
+    hearth = MagicMock()
+    hearth.get_cluster.return_value = HearthClusterResponse(
+        name="janus", kubeconfig_secret="ref",
+        hardware={"gpus": [{
+            "short_name": "h200", "model": "NVIDIA-H200", "vendor": "nvidia", "count": 16,
+        }]},
+    )
+    fetch_cluster = hearth.get_cluster
+    monkeypatch.setattr(fournos_api, "get_hearth_service", lambda: hearth)
+    monkeypatch.setattr(fournos_api.settings, "HEARTH_ENABLED", True)
+    monkeypatch.setattr(fournos_api, "AsyncSessionLocal", lambda: _FakeSession())
+    monkeypatch.setattr(fournos_api.db_svc, "upsert_job", AsyncMock())
+    create = MagicMock(side_effect=lambda body: body)
+    monkeypatch.setattr(fournos_api.k8s, "create_fournos_job", create)
+    req = SubmitJobRequest(
+        project="llm_d", cluster="janus", args=["cluster_janus"], gpu_type=gpu_type,
+        gpu_count=gpu_count, verify_hearth_target=bool(gpu_type),
+    )
+    user = {"username": "test", "role": "user"}
+
+    if error:
+        with pytest.raises(HTTPException) as rejected:
+            asyncio.run(fournos_api.submit_job(req, user=user))
+        assert rejected.value.status_code == error
+        create.assert_not_called()
+    else:
+        asyncio.run(fournos_api.submit_job(req, user=user))
+        spec = create.call_args.args[0]["spec"]
+        assert spec["cluster"] == "janus"
+        assert spec["executionEngine"]["forge"]["args"] == ["cluster_janus"]
+        if gpu_type:
+            assert spec["hardware"] == {"gpuType": gpu_type, "gpuCount": gpu_count}
+        else:
+            assert "hardware" not in spec
+            fetch_cluster.assert_not_called()
