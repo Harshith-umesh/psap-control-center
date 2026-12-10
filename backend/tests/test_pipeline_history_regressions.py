@@ -22,6 +22,7 @@ from app.schemas.fournos import (
     SubmitMatrixModelInput,
     SubmitMatrixRequest,
 )
+from app.schemas.hearth import HearthClusterResponse
 
 
 class _AsyncContext:
@@ -650,7 +651,8 @@ def test_submission_persists_pr_provenance_before_kubernetes_create(monkeypatch,
     assert persisted["fjob_spec"]["env"] == created_body["spec"]["env"]
 
 
-def test_matrix_recurring_submission_preserves_pr_provenance(monkeypatch, use_default_job_ttl):
+@pytest.mark.parametrize("requested_gpu_type", [None, "amd", "mi355x"])
+def test_matrix_recurring_submission_preserves_pr_provenance(monkeypatch, use_default_job_ttl, requested_gpu_type):
     sha = "e" * 40
     repository = "openshift-psap/forge"
     persisted = []
@@ -708,13 +710,24 @@ def test_matrix_recurring_submission_preserves_pr_provenance(monkeypatch, use_de
             "tests.rhaiis.warmup": False,
             "workloads.custom.max_seconds": 45,
         },
-        gpu_type=None,
+        gpu_type="mi355x" if requested_gpu_type is not None else None,
     )
     async def get_schema(_project):
         return SimpleNamespace(modes=[SimpleNamespace(
             id="cpt", kind="matrix", pipelines=[schema_pipeline]
         )])
     monkeypatch.setattr(fournos_api.project_ui_schema, "get_schema", get_schema)
+    if requested_gpu_type is not None:
+        hearth = MagicMock()
+        hearth.get_cluster.return_value = HearthClusterResponse(
+            name="mi355x",
+            kubeconfig_secret="ref",
+            hardware={"gpus": [{
+                "short_name": "amd", "model": "AMD Instinct MI355X", "vendor": "amd", "count": 8,
+            }]},
+        )
+        monkeypatch.setattr(fournos_api, "get_hearth_service", lambda: hearth)
+        monkeypatch.setattr(fournos_api.settings, "HEARTH_ENABLED", True)
 
     request = SubmitMatrixRequest(
         project="rhaiis",
@@ -745,6 +758,8 @@ def test_matrix_recurring_submission_preserves_pr_provenance(monkeypatch, use_de
         engine="vllm",
         engine_version="vllm:test",
         configured_model_count=4,
+        verify_hearth_target=requested_gpu_type is not None,
+        gpu_type=requested_gpu_type or "",
         schedule="0 2 * * *",
         pull_sha=sha,
         pull_request=PullRequestSelection(
@@ -768,6 +783,9 @@ def test_matrix_recurring_submission_preserves_pr_provenance(monkeypatch, use_de
 
     assert response["status"] == "ok"
     assert len(created) == len(persisted) == 3
+    if requested_gpu_type is not None:
+        hearth.get_cluster.assert_called_once_with("mi355x")
+        assert all(body["spec"]["hardware"]["gpuType"] == "amd" for body in created)
     assert all(body["spec"]["ttl"] == "12h" for body in created)
     assert [row["namespace"] for row in persisted] == [body["metadata"]["namespace"] for body in created]
     assert all("priority" not in body["spec"] for body in created)

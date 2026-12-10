@@ -80,6 +80,7 @@ from app.services import mlflow_artifacts
 from app.services.mlflow_failure_provider import live_run_url
 from app.services import github_sync_service
 from app.services import slot_hold_service as slot_holds
+from app.schemas.hearth import HearthClusterResponse
 from app.schemas.ui_schema import ProjectUiSchemaResponse, UiPipeline
 from app.services import fournos_db_service as db_svc
 from app.services import cpt_run_views
@@ -2614,7 +2615,7 @@ def _normalize_matrix_cluster(value: str) -> str:
     return re.sub(r"[^a-z0-9]+", "", value.casefold())
 
 
-async def _verify_hearth_target(name: str, pipeline: UiPipeline) -> None:
+async def _verify_hearth_target(name: str, pipeline: UiPipeline) -> HearthClusterResponse:
     """Recheck selections made from Hearth inventory before creating any matrix jobs."""
     if not settings.HEARTH_ENABLED:
         raise HTTPException(503, "Hearth is unavailable")
@@ -2630,6 +2631,17 @@ async def _verify_hearth_target(name: str, pipeline: UiPipeline) -> None:
         gpus = cluster.hardware.gpus if cluster.hardware else []
         if not any(gpu_type in label.casefold() for gpu in gpus for label in (gpu.short_name, gpu.model, gpu.vendor)):
             raise HTTPException(409, "The cluster hardware no longer matches this pipeline")
+    return cluster
+
+
+def _rhaiis_cpt_gpu_type(cluster: HearthClusterResponse, pipeline_gpu_type: str) -> str:
+    gpus = cluster.hardware.gpus if cluster.hardware else []
+    short_names = {gpu.short_name.strip().casefold() for gpu in gpus if gpu.short_name.strip()}
+    if len(short_names) == 1:
+        return next(iter(short_names))
+    if pipeline_gpu_type.casefold() in short_names:
+        return pipeline_gpu_type.casefold()
+    raise HTTPException(409, "Hearth has no unambiguous GPU type for the selected CPT pipeline")
 
 
 async def _validate_matrix_submission(req: SubmitMatrixRequest):
@@ -2747,7 +2759,13 @@ async def _validate_matrix_submission(req: SubmitMatrixRequest):
     if not selected_models:
         raise HTTPException(400, "No selected models support any of the selected workloads")
     pipeline_gpu_type = getattr(pipeline, "gpu_type", None)
-    if pipeline_gpu_type and req.gpu_type and pipeline_gpu_type.casefold() != req.gpu_type.casefold():
+    resolve_gpu_from_hearth = req.verify_hearth_target and is_cpt_mode and project.casefold() == "rhaiis"
+    if (
+        not resolve_gpu_from_hearth
+        and pipeline_gpu_type
+        and req.gpu_type
+        and pipeline_gpu_type.casefold() != req.gpu_type.casefold()
+    ):
         raise HTTPException(400, "The selected GPU type is not allowed by this matrix pipeline")
     return pipeline, selected_models, requested_workloads, cluster
 
@@ -2816,7 +2834,13 @@ async def submit_matrix(req: SubmitMatrixRequest, user=Depends(require_auth)):
         )
     if req.verify_hearth_target:
         matrix_cluster = matrix_cluster.strip().lower()
-        await _verify_hearth_target(matrix_cluster, selected_pipeline)
+        hearth_cluster = await _verify_hearth_target(matrix_cluster, selected_pipeline)
+        if is_rhaiis_cpt:
+            pipeline_gpu_type = (selected_pipeline.gpu_type or "").strip().casefold()
+            matrix_gpu_type = _rhaiis_cpt_gpu_type(hearth_cluster, pipeline_gpu_type)
+            # Older clients can still send Forge's GPU hint, such as "mi355x".
+            if req.gpu_type and req.gpu_type.strip().casefold() not in {matrix_gpu_type, pipeline_gpu_type}:
+                raise HTTPException(409, "The selected GPU type no longer matches the cluster hardware")
 
     results = []
     cpt_run_id = str(uuid4()) if is_cpt_submission else None

@@ -6,6 +6,7 @@ export interface ClusterPickerOption {
   name: string
   provider?: string
   gpu_type?: string
+  gpu_short_name?: string
   gpu_count?: string
 }
 
@@ -16,12 +17,14 @@ export function normalizeClusterName(name: string): string {
 /** Adapt Hearth's FournosCluster resources into picker options. */
 export function getHearthClusterOptions(clusters: HearthCluster[]): ClusterPickerOption[] {
   return clusters.map((cluster) => {
-    const gpuLabels = cluster.hardware?.gpus.flatMap((gpu) =>
+    const gpus = cluster.hardware?.gpus ?? []
+    const gpuLabels = gpus.flatMap((gpu) =>
       [gpu.short_name, gpu.model, gpu.vendor]
         .map((value) => value.trim())
         .filter(Boolean),
-    ) ?? []
+    )
     const gpuType = [...new Set(gpuLabels)].join(' / ')
+    const shortNames = [...new Set(gpus.map((gpu) => normalizeClusterName(gpu.short_name)).filter(Boolean))]
     const totalGpus = cluster.hardware?.total_gpus
 
     return {
@@ -29,6 +32,7 @@ export function getHearthClusterOptions(clusters: HearthCluster[]): ClusterPicke
       name: cluster.name,
       provider: 'Hearth',
       ...(gpuType ? { gpu_type: gpuType } : {}),
+      ...(shortNames.length === 1 ? { gpu_short_name: shortNames[0] } : {}),
       ...(totalGpus ? { gpu_count: String(totalGpus) } : {}),
     }
   })

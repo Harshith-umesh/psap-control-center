@@ -100,22 +100,25 @@ it('waits for fresh activity and opens the warning if an idle cluster becomes bu
 })
 
 
-it('uses Hearth IDs for single RHAIIS submissions instead of registered display names', async () => {
+it.each([
+  { name: 'hera', short_name: 'h200', model: 'H200', vendor: 'nvidia', displayName: 'Hera - 8xH200 - RHAIIS' },
+  { name: 'mi355x', short_name: 'amd', model: 'AMD Instinct MI355X', vendor: 'amd', displayName: 'MI355X - 8xMI355X - RHAIIS' },
+])('uses Hearth cluster and GPU IDs in the preview and single job for $name', async ({ name, displayName, ...gpu }) => {
   const client = submitClient()
   client.setQueryData(['forge-projects'], [{ name: 'rhaiis' }])
   client.setQueryData(['clusters', { activeOnly: false }], {
-    clusters: [{ id: 'c1', name: 'Hera - 8xH200 - RHAIIS' }], total: 1,
+    clusters: [{ id: 'c1', name: displayName }], total: 1,
   })
   client.setQueryData(['hearthClusters'], {
     available: true,
     clusters: [
-      { name: 'hera', hardware: { gpus: [{ short_name: 'h200', model: 'H200', vendor: 'nvidia' }] } },
+      { name, hardware: { gpus: [gpu] } },
       { name: 'psap-mgmt' },
     ],
   })
   client.setQueryData(['project-ui-schema', 'rhaiis'], {
     found: true,
-    ui_schema: { project: 'rhaiis', defaults: { rhaiis_cluster_names: ['hera'] }, modes: [{
+    ui_schema: { project: 'rhaiis', defaults: { rhaiis_cluster_names: [name] }, modes: [{
       id: 'single', label: 'Single Job', kind: 'form', quick_presets: [], pipelines: [],
       sections: [{ id: 'workload', label: 'Workload', fields: [{
         key: 'workload', label: 'Workload Profiles', type: 'multiselect', required: true,
@@ -149,12 +152,12 @@ it('uses Hearth IDs for single RHAIIS submissions instead of registered display 
   const cluster = screen.getByPlaceholderText('Search or type a cluster name...')
   fireEvent.focus(cluster)
   expect(screen.queryByRole('button', { name: /psap-mgmt/ })).not.toBeInTheDocument()
-  fireEvent.change(cluster, { target: { value: 'Hera - 8xH200 - RHAIIS' } })
+  fireEvent.change(cluster, { target: { value: displayName } })
   const submitButton = await screen.findByRole('button', { name: 'Submit Job' })
   expect(submitButton).toBeDisabled()
-  fireEvent.change(cluster, { target: { value: 'her' } })
-  fireEvent.click(screen.getByRole('button', { name: /hera/ }))
-  expect(cluster).toHaveValue('hera')
+  fireEvent.change(cluster, { target: { value: name.slice(0, -1) } })
+  fireEvent.click(screen.getByRole('button', { name: new RegExp(name) }))
+  expect(cluster).toHaveValue(name)
   fireEvent.click(screen.getByRole('checkbox', { name: 'ci-quick' }))
   fireEvent.click(screen.getByRole('checkbox', { name: 'Warmup enabled' }))
   await waitFor(() => expect(submitButton).toBeEnabled())
@@ -169,9 +172,11 @@ it('uses Hearth IDs for single RHAIIS submissions instead of registered display 
   expect(preview).toHaveProperty(
     ['spec', 'executionEngine', 'forge', 'configOverrides'], expectedOverrides,
   )
+  expect(preview).toHaveProperty(['spec', 'hardware', 'gpuType'], gpu.short_name)
   fireEvent.click(submitButton)
   await waitFor(() => expect(submit).toHaveBeenCalledWith(expect.objectContaining({
-    cluster: 'hera',
+    cluster: name,
+    gpu_type: gpu.short_name,
     config_overrides: expectedOverrides,
   })))
 })
