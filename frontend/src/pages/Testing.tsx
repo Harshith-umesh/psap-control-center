@@ -1434,7 +1434,7 @@ function SubmitForm({ onSubmitted }: { onSubmitted?: (name: string) => void }) {
           key={project}
           project={project}
           schema={dynamicSchema}
-          basics={{ cluster: submissionCluster, clusterGpuType: selectedCluster?.gpu_type || '', pipeline, owner, priority, exclusive, pullSha, pullRequest, useLatestMain, prLabel: prSearch || pullSha, scheduling, workItems, runGroupIds, runGroups }}
+          basics={{ cluster: submissionCluster, clusterGpuType: selectedCluster?.gpu_type, clusterGpuShortName: selectedHearthCluster?.gpu_short_name, pipeline, owner, priority, exclusive, pullSha, pullRequest, useLatestMain, prLabel: prSearch || pullSha, scheduling, workItems, runGroupIds, runGroups }}
           step={rhaiisSinglePage ? 2 : step - 1}
           singlePage={rhaiisSinglePage}
           onBack={() => navigateSubmitStage('forge', step - 1)}

@@ -11,16 +11,18 @@ describe('RHAIIS submission adapter', () => {
 
   it('normalizes registered-cluster GPU product names to Fournos short names', () => {
     expect(canonicalFournosGpuType('NVIDIA-H200')).toBe('h200')
-    expect(canonicalFournosGpuType('AMD Instinct MI355X')).toBe('mi355x')
+    expect(canonicalFournosGpuType('AMD Instinct MI355X')).toBe('amd')
     expect(canonicalFournosGpuType('amd')).toBe('')
     expect(canonicalFournosGpuType('not a known accelerator')).toBe('')
-    expect(
-      adapter.getDerivedState(
-        { cluster: 'mi355x', clusterGpuType: 'AMD Instinct MI355X' },
-        [],
-        {},
-      ).gpuType,
-    ).toBe('mi355x')
+  })
+
+  it.each(['amd', 'mi355x'])('honors the discovered GPU short name %s', (shortName) => {
+    const derived = adapter.getDerivedState(
+      { cluster: 'mi355x', clusterGpuType: 'AMD Instinct MI355X', clusterGpuShortName: shortName },
+      [],
+      {},
+    )
+    expect(derived.gpuType).toBe(shortName)
   })
 
   it.each([
