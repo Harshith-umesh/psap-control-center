@@ -2634,13 +2634,17 @@ async def _verify_hearth_target(name: str, pipeline: UiPipeline) -> HearthCluste
     return cluster
 
 
-def _rhaiis_cpt_gpu_type(cluster: HearthClusterResponse, pipeline_gpu_type: str) -> str:
+def _rhaiis_cpt_gpu_type(
+    cluster: HearthClusterResponse, pipeline_gpu_type: str, requested_gpu_type: str,
+) -> str:
     gpus = cluster.hardware.gpus if cluster.hardware else []
     short_names = {gpu.short_name.strip().casefold() for gpu in gpus if gpu.short_name.strip()}
     if len(short_names) == 1:
         return next(iter(short_names))
-    if pipeline_gpu_type.casefold() in short_names:
-        return pipeline_gpu_type.casefold()
+    if pipeline_gpu_type in short_names:
+        return pipeline_gpu_type
+    if requested_gpu_type in short_names:
+        return requested_gpu_type
     raise HTTPException(409, "Hearth has no unambiguous GPU type for the selected CPT pipeline")
 
 
@@ -2837,9 +2841,10 @@ async def submit_matrix(req: SubmitMatrixRequest, user=Depends(require_auth)):
         hearth_cluster = await _verify_hearth_target(matrix_cluster, selected_pipeline)
         if is_rhaiis_cpt:
             pipeline_gpu_type = (selected_pipeline.gpu_type or "").strip().casefold()
-            matrix_gpu_type = _rhaiis_cpt_gpu_type(hearth_cluster, pipeline_gpu_type)
+            requested_gpu_type = req.gpu_type.strip().casefold()
+            matrix_gpu_type = _rhaiis_cpt_gpu_type(hearth_cluster, pipeline_gpu_type, requested_gpu_type)
             # Older clients can still send Forge's GPU hint, such as "mi355x".
-            if req.gpu_type and req.gpu_type.strip().casefold() not in {matrix_gpu_type, pipeline_gpu_type}:
+            if requested_gpu_type and requested_gpu_type not in {matrix_gpu_type, pipeline_gpu_type}:
                 raise HTTPException(409, "The selected GPU type no longer matches the cluster hardware")
 
     results = []

@@ -101,9 +101,22 @@ it('waits for fresh activity and opens the warning if an idle cluster becomes bu
 
 
 it.each([
-  { name: 'hera', short_name: 'h200', model: 'H200', vendor: 'nvidia', displayName: 'Hera - 8xH200 - RHAIIS' },
-  { name: 'mi355x', short_name: 'amd', model: 'AMD Instinct MI355X', vendor: 'amd', displayName: 'MI355X - 8xMI355X - RHAIIS' },
-])('uses Hearth cluster and GPU IDs in the preview and single job for $name', async ({ name, displayName, ...gpu }) => {
+  {
+    name: 'hera', displayName: 'Hera - 8xH200 - RHAIIS', gpuType: 'h200',
+    gpus: [{ short_name: 'h200', model: 'H200', vendor: 'nvidia' }],
+  },
+  {
+    name: 'mi355x', displayName: 'MI355X - 8xMI355X - RHAIIS', gpuType: 'amd',
+    gpus: [{ short_name: 'amd', model: 'AMD Instinct MI355X', vendor: 'amd' }],
+  },
+  {
+    name: 'b200', displayName: 'B200 - RHAIIS', gpuType: 'b200',
+    gpus: [
+      { short_name: 'a100', model: 'NVIDIA-A100-SXM4-80GB', vendor: 'nvidia' },
+      { short_name: 'b200', model: 'NVIDIA-B200', vendor: 'nvidia' },
+    ],
+  },
+])('uses Hearth cluster and GPU IDs in the preview and single job for $name', async ({ name, displayName, gpuType, gpus }) => {
   const client = submitClient()
   client.setQueryData(['forge-projects'], [{ name: 'rhaiis' }])
   client.setQueryData(['clusters', { activeOnly: false }], {
@@ -112,7 +125,7 @@ it.each([
   client.setQueryData(['hearthClusters'], {
     available: true,
     clusters: [
-      { name, hardware: { gpus: [gpu] } },
+      { name, hardware: { gpus } },
       { name: 'psap-mgmt' },
     ],
   })
@@ -172,11 +185,11 @@ it.each([
   expect(preview).toHaveProperty(
     ['spec', 'executionEngine', 'forge', 'configOverrides'], expectedOverrides,
   )
-  expect(preview).toHaveProperty(['spec', 'hardware', 'gpuType'], gpu.short_name)
+  expect(preview).toHaveProperty(['spec', 'hardware', 'gpuType'], gpuType)
   fireEvent.click(submitButton)
   await waitFor(() => expect(submit).toHaveBeenCalledWith(expect.objectContaining({
     cluster: name,
-    gpu_type: gpu.short_name,
+    gpu_type: gpuType,
     config_overrides: expectedOverrides,
   })))
 })
