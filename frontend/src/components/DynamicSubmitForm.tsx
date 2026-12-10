@@ -5,7 +5,7 @@ import { Link } from 'react-router-dom'
 import { createPortal } from 'react-dom'
 import ReviewRow, { ReviewSection } from './ReviewRow'
 import YamlPreview from './YamlPreview'
-import { getProjectSubmitAdapter } from './rhaiis/rhaiisSubmitAdapter'
+import { getProjectSubmitAdapter, type ProjectSubmitBasics } from './rhaiis/rhaiisSubmitAdapter'
 import { normalizeClusterName } from '../utils/cptClusterOptions'
 import { useSubmitJob, useSubmitMatrix } from '../hooks/useFournos'
 import { buildMatrixJobPreviews, buildSingleJobPreview, mergeMatrixConfigOverrides, toYamlPreview } from '../utils/fournosJobPreview'
@@ -31,9 +31,7 @@ import type { JobScheduling, ProjectUiSchema, PullRequestSelection, RunGroupRefe
 // selected model via `/fournos/submit-matrix` — this is the exact same
 // renderer for every project, no per-project branch.
 
-export interface SubmitBasics {
-  cluster: string
-  clusterGpuType?: string
+export interface SubmitBasics extends ProjectSubmitBasics {
   pipeline: string
   owner: string
   priority: string

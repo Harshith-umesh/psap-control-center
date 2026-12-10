@@ -210,6 +210,24 @@ async def test_submission_verifies_hearth_selection_against_live_inventory(monke
     assert service.get_cluster.call_count == 5
 
 
+def test_rhaiis_cpt_resolves_hardware_on_a_mixed_gpu_cluster():
+    from app.api.fournos import _rhaiis_cpt_gpu_type
+
+    cluster = HearthClusterResponse(
+        name="b200", kubeconfig_secret="ref",
+        hardware={"gpus": [
+            {"short_name": "a100", "model": "NVIDIA A100", "vendor": "nvidia", "count": 55},
+            {"short_name": "b200", "model": "NVIDIA B200", "vendor": "nvidia", "count": 16},
+        ]},
+    )
+    assert _rhaiis_cpt_gpu_type(cluster, "b200", "") == "b200"
+    assert _rhaiis_cpt_gpu_type(cluster, "", "b200") == "b200"
+    assert _rhaiis_cpt_gpu_type(cluster, "", "a100") == "a100"
+    with pytest.raises(HTTPException) as unrecognized:
+        _rhaiis_cpt_gpu_type(cluster, "", "h200")
+    assert unrecognized.value.status_code == 409
+
+
 
 def test_unchanged_namespaced_workloads_only_read_metadata():
     probe = Mock(spec=KubernetesService)
