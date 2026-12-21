@@ -42,6 +42,7 @@ class UiOption(BaseModel):
 
     value: str
     label: str = ""
+    description: str = ""
     overrides: Dict[str, Any] = Field(default_factory=dict)
     # Sidecar metadata copied in from an enrichment `options_ref` lookup
     # (e.g. a model's GPU count, a cluster's GPU type) for the frontend to
@@ -133,6 +134,7 @@ class UiField(BaseModel):
     default: Optional[Any] = None
     help: str = ""
     placeholder: str = ""
+    placeholder_description: str = ""
     maps_to: Optional[str] = None
     options: List[UiOption] = Field(default_factory=list)
     options_ref: Optional[UiOptionsRef] = None

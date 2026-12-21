@@ -1071,6 +1071,7 @@ export interface InferenceServerLogs {
 export interface UiOption {
   value: string
   label: string
+  description?: string
   overrides: Record<string, unknown>
   extra: Record<string, unknown>
 }
@@ -1095,6 +1096,7 @@ export interface UiField {
   default?: unknown
   help: string
   placeholder: string
+  placeholder_description?: string
   maps_to?: string | null
   options: UiOption[]
   visible_if?: UiVisibleIf | null

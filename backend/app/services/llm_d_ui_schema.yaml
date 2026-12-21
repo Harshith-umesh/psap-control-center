@@ -4,6 +4,34 @@ title: llm-d
 typed_overrides: true
 defaults:
   llm_d_experiment_form: true
+  llm_d_option_descriptions:
+    smoke_preset:
+      smoke: Runs the short smoke check with approximate prefix-cache routing.
+      smoke-precise: Runs the short smoke check with event-based prefix-cache routing.
+      smoke-default-scheduler: Runs the short smoke check using the scheduler supplied by the installed RHOAI.
+      smoke-sim: Uses simulated inference to check the serving path without GPUs.
+      smoke-dashboard-csv: Runs the smoke check and exercises the dashboard CSV export in dry-run mode.
+    workloads:
+      short: Runs a short synthetic benchmark at 1, 4, and 8 concurrent streams.
+      smoke: Runs the small BenchConf workload for a quick benchmark check.
+      concurrent-1k-1k: Exercises concurrent requests with roughly 1,000 prompt tokens and 1,000 output tokens.
+      concurrent-8k-1k: Exercises concurrent requests with roughly 8,000 prompt tokens and 1,000 output tokens.
+      heavy-heterogeneous: Uses a mix of request lengths to exercise scheduling under uneven load.
+      heavy-load: Exercises long prompts under load with the 100k-input, 1k-output BenchConf profile.
+      multi-turn: Exercises multi-turn conversations to measure performance across successive turns.
+    additional_presets:
+      benchmark-short: Use the short benchmark with Llama 3.1 8B and approximate prefix-cache routing.
+      cpt: Enable the MLflow, S3, and dashboard outputs for performance testing.
+      cpt-reference-flavors: Compare Prefill/Decode, EPP routing, and Simple deployments with GPT-OSS.
+      cpt-rhoai-release: Use the release-specific reporting settings for performance tests.
+      cpt-release-testing-rhoai: Load the shared RHOAI release deployment and workload suite.
+      cpt-xks: Use the XKS-specific reporting settings for performance tests.
+      nightly-status: Send the nightly simulator result to the Forge sandbox in MLflow.
+      tracing-smoke: Enable request tracing and trace export on the smoke preset.
+      xks-intelligent: Run the XKS workloads with Llama 3.3 70B on Simple and EPP-enabled deployments.
+      xks-pd: Run the XKS workloads with GPT-OSS across P/D, Simple, and EPP-enabled deployments.
+      xks-smoke: Run the short XKS workload on Simple, EPP-enabled, and Prefill/Decode deployments.
+      xks-smoke-mini: Run the short XKS workload with one serving replica and EPP.
 modes:
   - id: experiment
     default: true
@@ -18,13 +46,20 @@ modes:
             required: true
             visible_if: {field: llm_d_can_choose_run, equals: true}
             options:
-              - {value: benchmark, label: Benchmark}
-              - {value: smoke, label: Smoke}
-              - {value: release, label: Release regression}
+              - value: benchmark
+                label: Benchmark
+                description: Measure serving performance with your choice of model, deployment, and workloads.
+              - value: smoke
+                label: Smoke
+                description: Run a short, predefined check that the serving setup responds to requests.
+              - value: release
+                label: Release regression
+                description: Run an established release-test recipe with preset workloads and release reporting.
           - key: smoke_preset
             label: Smoke preset
             type: select
             placeholder: Forge defaults
+            placeholder_description: Use Forge’s default model, deployment, and short workload.
             visible_if: {field: llm_d_run_kind, equals: smoke}
             options_ref:
               path: presets.d/presets.yaml
@@ -45,6 +80,7 @@ modes:
             label: Model
             type: select
             placeholder: Forge default
+            placeholder_description: Use the default model in the selected Forge build and presets.
             visible_if: {field: llm_d_run_kind, equals: benchmark}
             options_ref: {path: presets.d/models.yaml, preset_pool: true}
           - key: llm_d_model_id
@@ -53,6 +89,7 @@ modes:
             required: true
             maps_to: runtime.model_name
             placeholder: organization/model
+            help: Enter the model repository ID. Forge checks the model cache on the target cluster.
             visible_if: {field: model, equals: __custom_model__}
           - key: workloads
             label: Workloads
@@ -74,11 +111,21 @@ modes:
             default: inherit
             required: true
             options:
-              - {value: inherit, label: Use preset or Forge defaults}
-              - {value: simple, label: Simple (no EPP)}
-              - {value: intelligentrouting, label: Single workload with EPP}
-              - {value: pd, label: Prefill/Decode}
-              - {value: profiles, label: Named Forge deployment profiles}
+              - value: inherit
+                label: Use preset or Forge defaults
+                description: Keep the deployment profiles selected by your recipe, presets, or Forge defaults.
+              - value: simple
+                label: Simple (no EPP)
+                description: The same replicas read prompts and generate tokens. Forge uses the serving workload directly.
+              - value: intelligentrouting
+                label: Single workload with EPP
+                description: The same replicas read prompts and generate tokens. A scheduler chooses which replica gets each request.
+              - value: pd
+                label: Prefill/Decode
+                description: Prefill workers process prompts and decode workers generate tokens. Size each pool separately.
+              - value: profiles
+                label: Named Forge deployment profiles
+                description: Pick preconfigured deployments from the selected Forge build. Forge runs each selected profile.
             visible_if: {field: llm_d_run_kind, one_of: [benchmark, release]}
           - key: deployment_profiles
             label: Deployment profiles
@@ -89,6 +136,7 @@ modes:
             options_ref: {path: config.d/deployments.yaml, key_path: profiles}
           - key: llm_d_replicas
             label: Replicas
+            help: Number of serving replicas that can handle requests.
             type: number
             default: 1
             min: 1
@@ -96,6 +144,7 @@ modes:
             visible_if: {field: llm_d_topology, one_of: [simple, intelligentrouting]}
           - key: llm_d_tp
             label: Tensor parallelism
+            help: Number of GPUs used to split the model across each replica.
             type: number
             default: 1
             min: 1
@@ -103,6 +152,7 @@ modes:
             visible_if: {field: llm_d_topology, one_of: [simple, intelligentrouting]}
           - key: llm_d_prefill_replicas
             label: Prefill replicas
+            help: Number of workers that process input prompts.
             type: number
             default: 1
             min: 1
@@ -110,6 +160,7 @@ modes:
             visible_if: {field: llm_d_topology, equals: pd}
           - key: llm_d_prefill_tp
             label: Prefill tensor parallelism
+            help: Number of GPUs used by each prefill replica.
             type: number
             default: 1
             min: 1
@@ -117,6 +168,7 @@ modes:
             visible_if: {field: llm_d_topology, equals: pd}
           - key: llm_d_decode_replicas
             label: Decode replicas
+            help: Number of workers that generate output tokens.
             type: number
             default: 1
             min: 1
@@ -124,6 +176,7 @@ modes:
             visible_if: {field: llm_d_topology, equals: pd}
           - key: llm_d_decode_tp
             label: Decode tensor parallelism
+            help: Number of GPUs used by each decode replica.
             type: number
             default: 1
             min: 1
@@ -132,17 +185,32 @@ modes:
           - key: llm_d_epp
             label: EPP scheduler recipe
             type: select
-            help: Forge uses the recipe for the selected deployment. Choose a compatible EPP image.
+            help: The Endpoint Picker (EPP) decides which replica receives a request. The chosen recipe must work with the EPP image.
             placeholder: Deployment profile default
+            placeholder_description: Keep the scheduler configuration supplied by the selected deployment profiles.
             visible_if: {field: llm_d_can_configure_epp, equals: true}
             options:
-              - {value: rhoai, label: Installed RHOAI default}
-              - {value: rhoai-3.5, label: Forge RHOAI 3.5 recipe}
-              - {value: rhoai-3.6, label: Forge RHOAI 3.6 recipe}
-              - {value: approximate-prefix-cache.yaml, label: Approximate prefix cache}
-              - {value: precise-prefix-cache.yaml, label: Precise prefix cache}
-              - {value: file, label: Custom file from Forge}
-              - {value: inline, label: Custom EPP YAML}
+              - value: rhoai
+                label: Installed RHOAI default
+                description: Let the RHOAI installation supply the scheduler settings for this topology.
+              - value: rhoai-3.5
+                label: Forge RHOAI 3.5 recipe
+                description: Use Forge’s 3.5 configuration for this topology. Builds that support tuning let you adjust how much each scorer influences routing.
+              - value: rhoai-3.6
+                label: Forge RHOAI 3.6 recipe
+                description: Use Forge’s 3.6 configuration for this topology. It uses peak prefill throughput to calibrate scheduling for the model.
+              - value: approximate-prefix-cache.yaml
+                label: Approximate prefix cache
+                description: Estimate which replicas can reuse cached prompt prefixes and favor those replicas.
+              - value: precise-prefix-cache.yaml
+                label: Precise prefix cache
+                description: Track cached token ranges using events from the serving replicas. The serving setup must publish those events.
+              - value: file
+                label: Custom file from Forge
+                description: Load a scheduler YAML file committed to the selected Forge revision.
+              - value: inline
+                label: Custom EPP YAML
+                description: Paste a complete EndpointPickerConfig to test custom routing settings for this job.
           - key: llm_d_epp_file
             label: EPP config filename
             type: select
@@ -163,18 +231,22 @@ modes:
           - key: llm_d_rhoai
             label: RHOAI release
             type: select
+            help: Red Hat OpenShift AI release to install during the prepare phase.
             placeholder: Forge installation defaults
+            placeholder_description: Use the catalog and operator channel configured by Forge for this pipeline.
             visible_if: {field: llm_d_can_install, equals: true}
             options_ref: {path: presets.d/rhoai-rc.yaml, preset_pool: true}
           - key: llm_d_rhoai_channel
             label: Operator channel override
             type: text
             maps_to: platform.operators.rhods-operator.channel
+            help: Override the operator’s update channel, such as stable-3.5.
             visible_if: {field: llm_d_can_install, equals: true}
           - key: llm_d_rhoai_catalog
             label: Catalog image override
             type: text
             maps_to: platform.rhoai.custom_catalog.image
+            help: Specify the container image for a custom RHOAI operator catalog.
             visible_if: {field: llm_d_can_install, equals: true}
 
       - id: reporting
@@ -184,21 +256,25 @@ modes:
             label: Product version label
             type: text
             maps_to: cpt.kpi.labels.product_version
+            help: Tag the reported results with the product version you tested.
             visible_if: {field: llm_d_show_reporting, equals: true}
           - key: mlflow_workspace
             label: MLflow workspace
             type: text
             maps_to: caliper.export.backend.mlflow.config.workspace
+            help: Choose the MLflow workspace that receives the results.
             visible_if: {field: llm_d_show_reporting, equals: true}
           - key: mlflow_experiment
             label: MLflow experiment
             type: text
             maps_to: caliper.export.backend.mlflow.config.experiment
+            help: Group related results under an experiment within the workspace.
             visible_if: {field: llm_d_show_reporting, equals: true}
           - key: mlflow_run
             label: MLflow run name
             type: text
             maps_to: caliper.export.backend.mlflow.config.run_name
+            help: Set the name displayed for this run in MLflow.
             visible_if: {field: llm_d_show_reporting, equals: true}
 
       - id: advanced
@@ -216,23 +292,27 @@ modes:
             type: text
             maps_to: runtime.namespace
             placeholder: Forge or cluster default
+            help: Kubernetes namespace where Forge runs the model and test workloads.
           - key: epp_image
             label: EPP image
             type: text
             maps_to: deployments.defaults.router_image
             placeholder: Use RHOAI default
+            help: Container image that runs the endpoint picker.
             visible_if: {field: llm_d_has_epp, equals: true}
           - key: vllm_image
             label: vLLM image
             type: text
             maps_to: deployments.defaults.serving_image
             placeholder: Use RHOAI default
+            help: Container image that runs the serving model.
             visible_if: {field: llm_d_has_serving, equals: true}
           - key: llm_d_benchconf_ref
             label: BenchConf version
             type: text
             maps_to: benchconf.custom_version.version
             placeholder: Branch, tag, or commit
+            help: Pin the workload definitions used by the benchmark.
             visible_if: {field: llm_d_has_test, equals: true}
           - key: llm_d_yaml
             label: Forge config overrides

@@ -351,7 +351,8 @@ it('keeps llm-d release presets, workload order, and typed overrides identical i
         id: 'experiment', kind: 'form', quick_presets: [], pipelines: [],
         sections: [{ id: 'experiment', fields: [
           { key: 'llm_d_run_kind', label: 'Run type', type: 'select', default: 'release', options: [
-            { value: 'release', label: 'Release regression', overrides: {} },
+            { value: 'release', label: 'Release regression', description: 'Run a predefined release suite.', overrides: {} },
+            { value: 'smoke', label: 'Smoke', description: 'Check that the model responds.', overrides: {} },
           ] },
           { key: 'release_recipe', label: 'Release recipe', type: 'select', required: true, options: [
             { value: 'cpt-release-testing-gemma-4-26b-fp8', label: 'Gemma', overrides: {} },
@@ -383,6 +384,11 @@ it('keeps llm-d release presets, workload order, and typed overrides identical i
 
   const project = screen.getByRole<HTMLOptionElement>('option', { name: 'llm-d' }).parentElement!
   fireEvent.change(project, { target: { value: 'llm_d' } })
+  const runType = screen.getByRole('combobox', { name: 'Run type' })
+  expect(runType).toHaveAccessibleDescription('Run a predefined release suite.')
+  fireEvent.change(runType, { target: { value: 'smoke' } })
+  expect(runType).toHaveAccessibleDescription('Check that the model responds.')
+  fireEvent.change(runType, { target: { value: 'release' } })
   expect(screen.getByText(/Choose a pull request, a pinned commit or release, or latest main/)).toBeVisible()
   expect(screen.queryByLabelText('Search Forge pull requests')).toBeNull()
   expect(screen.queryByRole('textbox', { name: 'Forge revision' })).toBeNull()
@@ -394,6 +400,8 @@ it('keeps llm-d release presets, workload order, and typed overrides identical i
     .toHaveProperty(['spec', 'env', 'PULL_NUMBER'], '42')
 
   fireEvent.click(screen.getByRole('radio', { name: 'Commit SHA or release tag' }))
+  expect(screen.getByRole('radio', { name: 'Commit SHA or release tag' }))
+    .toHaveAccessibleDescription('Run a specific Forge revision so you can repeat the same build.')
   expect(screen.queryByLabelText('Search Forge pull requests')).toBeNull()
   const buildRef = screen.getByRole('textbox', { name: 'Forge revision' })
   fireEvent.change(buildRef, { target: { value: 'b'.repeat(40) } })

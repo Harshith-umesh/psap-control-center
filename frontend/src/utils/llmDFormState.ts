@@ -37,6 +37,14 @@ function strings(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string' && !!item) : []
 }
 
+function profileDescription(profile: Profile): string {
+  if (profile.kind === 'sim') return 'Simulated inference without GPU model serving.'
+  const serving = profile.kind === 'pd' ? 'Separate prefill and decode worker pools.' : 'The same replicas process prompts and generate tokens.'
+  const scheduler = profile.schedulerFile ? ` Uses the ${profile.schedulerFile} scheduler config.`
+    : profile.scheduler ? ' Uses the scheduler settings supplied by RHOAI.' : ' Runs with EPP disabled.'
+  return serving + scheduler + (profile.needsModelSizing ? ' Replica count and GPU sizing come from the model preset.' : '')
+}
+
 export function llmDFormState(
   values: Record<string, unknown>,
   pipeline: string,
@@ -79,7 +87,7 @@ export function llmDFormState(
   const templates = catalog?.templates ?? {}
   const modelSizing = model === CUSTOM_LLM_D_MODEL ? undefined : preset['runtime.model_topology']
   const namedOptions = catalog ? Object.entries(profiles).flatMap(([value, profile]) => (
-    profile.needsModelSizing && !modelSizing ? [] : [{ value, label: value, overrides: {}, extra: {} }]
+    profile.needsModelSizing && !modelSizing ? [] : [{ value, label: value, description: profileDescription(profile), overrides: {}, extra: {} }]
   )) : fieldsByKey.deployment_profiles?.options ?? []
   const named = strings(values.deployment_profiles).filter(
     (key) => namedOptions.some((option) => option.value === key),

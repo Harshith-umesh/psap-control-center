@@ -27,6 +27,7 @@ import { getDisplayName, getPreferenceAccount, isAdmin, isAuthenticated } from '
 import { useClusters } from '../hooks/useClusters'
 import { useHearthClusters } from '../hooks/useHearth'
 import DynamicSubmitForm, { type MatrixClusterConstraints } from '../components/DynamicSubmitForm'
+import OptionDescriptions from '../components/OptionDescriptions'
 import ClusterCombobox from '../components/ClusterCombobox'
 import { FournosPriorityOptions } from '../components/FournosPriorityOptions'
 import ClusterScheduleModal from '../components/ClusterScheduleModal'
@@ -600,12 +601,21 @@ function submitFlowStage(params: URLSearchParams): { jobType: SubmitJobType; ste
 }
 
 const BUILD_SOURCES = [
-  { value: 'pr', label: 'Pull request' },
-  { value: 'pin', label: 'Commit SHA or release tag' },
-  { value: 'main', label: 'Use latest main' },
+  { value: 'pr', label: 'Pull request', description: 'Test the selected pull request’s Forge changes at its current head commit.' },
+  { value: 'pin', label: 'Commit SHA or release tag', description: 'Run a specific Forge revision so you can repeat the same build.' },
+  { value: 'main', label: 'Use latest main', description: 'Run the latest commit on main when the job starts. Use a commit or release tag to repeat the same build.' },
 ] as const
 
 type BuildSource = typeof BUILD_SOURCES[number]['value']
+
+const LLM_D_PIPELINE_DESCRIPTIONS: Record<string, string> = {
+  'forge-full': 'Clean up the test setup, prepare the environment, run the tests, and clean up again.',
+  'forge-prepare-test': 'Prepare the environment, including RHOAI installation, and then run the tests.',
+  'forge-test-only': 'Run the tests against the RHOAI installation already on the cluster.',
+  'forge-prepare-only': 'Prepare RHOAI and the model cache for later testing.',
+  'forge-replot': 'Regenerate plots and reports from an existing run’s artifacts.',
+  nightly: 'Check for a new RHOAI nightly catalog and run a simulator smoke test.',
+}
 
 function SubmitForm({ onSubmitted }: { onSubmitted?: (name: string) => void }) {
   const { data: projects } = useForgeProjects()
@@ -1157,10 +1167,18 @@ function SubmitForm({ onSubmitted }: { onSubmitted?: (name: string) => void }) {
             </div>
 
             <div>
-              <label className="block text-sm font-medium text-gray-700">Pipeline</label>
-              <select value={pipeline} onChange={(e) => setPipeline(e.target.value)} className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm">
+              <label htmlFor="forge-pipeline" className="block text-sm font-medium text-gray-700">Pipeline</label>
+              <select id="forge-pipeline" aria-describedby={isLlmD && pipelines?.some((key) => LLM_D_PIPELINE_DESCRIPTIONS[key]) ? 'llm-d-pipeline-help' : undefined} value={pipeline} onChange={(e) => setPipeline(e.target.value)} className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm">
                 {(pipelines || []).map((p: string) => <option key={p} value={p}>{p}</option>)}
               </select>
+              {isLlmD && (
+                <OptionDescriptions
+                  id="llm-d-pipeline-help"
+                  label="Pipeline"
+                  value={pipeline}
+                  options={(pipelines || []).map((key) => ({ value: key, label: key, description: LLM_D_PIPELINE_DESCRIPTIONS[key] }))}
+                />
+              )}
             </div>
 
             <div>
@@ -1242,16 +1260,17 @@ function SubmitForm({ onSubmitted }: { onSubmitted?: (name: string) => void }) {
               <>
                 <p className="text-xs text-gray-600">Choose a pull request, a pinned commit or release, or latest main before submitting.</p>
                 <div className="grid gap-2 sm:grid-cols-3">
-                  {BUILD_SOURCES.map(({ value, label }) => (
+                  {BUILD_SOURCES.map(({ value, label, description }) => (
                     <label key={value} className={clsx(
                       'flex cursor-pointer items-center gap-2 rounded-md border px-3 py-2 text-sm font-medium',
                       buildSource === value ? 'border-indigo-500 bg-indigo-50 text-indigo-700' : 'border-gray-200 text-gray-700',
-                    )}>
+                    )} title={isLlmD ? description : undefined}>
                       <input
                         type="radio"
                         name="forge-build-source"
                         value={value}
                         checked={buildSource === value}
+                        aria-describedby={isLlmD && buildSource === value ? 'llm-d-build-source-help' : undefined}
                         onChange={() => {
                           clearBuildSource()
                           setBuildSource(value)
@@ -1262,6 +1281,9 @@ function SubmitForm({ onSubmitted }: { onSubmitted?: (name: string) => void }) {
                     </label>
                   ))}
                 </div>
+                {isLlmD && (
+                  <OptionDescriptions id="llm-d-build-source-help" label="Build source" value={buildSource} options={[...BUILD_SOURCES]} />
+                )}
               </>
             )}
 
@@ -1360,7 +1382,7 @@ function SubmitForm({ onSubmitted }: { onSubmitted?: (name: string) => void }) {
                 </div>
               </div>
             )}
-            {useLatestMain && (
+            {useLatestMain && !isLlmD && (
               <p className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
                 Forge uses the latest commit on <code>main</code> when the job runs. Choose a commit SHA or release tag for a reproducible run.
               </p>

@@ -65,6 +65,9 @@ def test_legacy_llm_d_schema_exposes_typed_fields_and_forge_catalogs(monkeypatch
     assert [opt.value for opt in fields["release_recipe"].options] == ["cpt-release-testing-gemma-4-26b-fp8"]
     assert [opt.value for opt in fields["deployment_profiles"].options] == ["default-3.6GA"]
     assert [opt.value for opt in fields["workloads"].options] == ["multi-turn", "concurrent-8k-1k"]
+    assert "conversations" in fields["workloads"].options[0].description
+    assert "default-3.6GA" in fields["release_recipe"].options[0].description
+    assert "scheduler" in fields["llm_d_epp"].placeholder_description
     assert fields["workloads"].maps_to == "runtime.benchmark_key"
     assert fields["additional_presets"].ordered
     gemma = next(opt for opt in fields["additional_presets"].options if opt.value == "cpt-release-testing-gemma-4-26b-fp8")

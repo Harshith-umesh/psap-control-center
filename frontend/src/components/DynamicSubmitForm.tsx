@@ -5,6 +5,7 @@ import { Link } from 'react-router-dom'
 import { createPortal } from 'react-dom'
 import ReviewRow, { ReviewSection } from './ReviewRow'
 import YamlPreview from './YamlPreview'
+import OptionDescriptions from './OptionDescriptions'
 import LlmDEppTuning from './LlmDEppTuning'
 import { getProjectSubmitAdapter, type ProjectSubmitBasics } from './rhaiis/rhaiisSubmitAdapter'
 import { normalizeClusterName } from '../utils/cptClusterOptions'
@@ -902,12 +903,6 @@ export default function DynamicSubmitForm({
             </div>
           )}
 
-          {llmDState && basics.pipeline === 'nightly' && (
-            <p className="text-sm text-gray-600">Forge picks the RHOAI nightly catalog and runs its simulator smoke test.</p>
-          )}
-          {llmDState && basics.pipeline === 'forge-replot' && (
-            <p className="text-sm text-gray-600">Replot processes artifacts from an existing run.</p>
-          )}
           {activeMode.sections.map((section) => {
             if (llmDExperiment && !section.fields.some((field) => isFieldVisible(field, formValues))) return null
             const title = projectAdapter?.sectionLabel(section) || section.label
@@ -926,11 +921,26 @@ export default function DynamicSubmitForm({
                     : options
                   const installedDefault = llmDState && field.key === 'llm_d_epp' &&
                     ['intelligentrouting', 'pd'].includes(String(formValues.llm_d_topology))
+                  const controlField = installedDefault ? {
+                    ...field,
+                    placeholder: 'Installed RHOAI default',
+                    placeholder_description: field.options.find((option) => option.value === 'rhoai')?.description,
+                  } : field
+                  const controlId = `${fieldId}-${field.key}`
+                  const describedOptions = controlField.placeholder_description ? [
+                    { value: '', label: controlField.placeholder, description: controlField.placeholder_description },
+                    ...fieldOptions,
+                  ] : fieldOptions
+                  const hasOptionDescriptions = describedOptions.some((option) => option.description)
+                  const describedBy = [
+                    field.help ? `${controlId}-help` : '',
+                    hasOptionDescriptions ? `${controlId}-options` : '',
+                  ].filter(Boolean).join(' ') || undefined
                   return (
                     <div key={field.key} className={clsx(field.type === 'textarea' ? 'sm:col-span-2' : '', field.key === 'model' || field.key === 'workload' ? 'sm:col-span-2' : '')}>
                       <label
-                        id={`${fieldId}-${field.key}-label`}
-                        htmlFor={field.type === 'boolean' ? undefined : `${fieldId}-${field.key}`}
+                        id={`${controlId}-label`}
+                        htmlFor={field.type === 'boolean' ? undefined : controlId}
                         className="block text-sm font-medium text-gray-700"
                         title={field.help || undefined}
                       >
@@ -938,8 +948,9 @@ export default function DynamicSubmitForm({
                         {field.required && <span className="text-red-500 ml-0.5">*</span>}
                       </label>
                       <FieldControl
-                        id={`${fieldId}-${field.key}`}
-                        field={installedDefault ? { ...field, placeholder: 'Installed RHOAI default' } : field}
+                        id={controlId}
+                        describedBy={describedBy}
+                        field={controlField}
                         value={formValues[field.key]}
                         onChange={(v) => handleFieldChange(field, v)}
                         options={fieldOptions}
@@ -952,8 +963,19 @@ export default function DynamicSubmitForm({
                               : undefined
                         }
                       />
-                      {field.help && <p className="mt-1 text-xs text-gray-400">{field.help}</p>}
-                      {llmDState?.modelName && (field.key === 'model' || field.key === 'release_recipe') && (
+                      {field.help && <p id={`${controlId}-help`} className="mt-1 text-xs text-gray-600">{field.help}</p>}
+                      {hasOptionDescriptions && (
+                        <OptionDescriptions
+                          id={`${controlId}-options`}
+                          label={presentation.label}
+                          options={describedOptions}
+                          value={formValues[field.key]}
+                        />
+                      )}
+                      {llmDState?.modelName && (
+                        field.key === 'release_recipe' || (field.key === 'model' && llmDState.modelName !==
+                          fieldOptions.find((option) => option.value === formValues.model)?.overrides['runtime.model_name'])
+                      ) && (
                         <p className="mt-1 text-xs text-gray-500">Forge model: {llmDState.modelName}</p>
                       )}
                       {llmDState && field.key === 'llm_d_topology' &&
@@ -1264,6 +1286,7 @@ export default function DynamicSubmitForm({
 
 function FieldControl({
   id,
+  describedBy,
   field,
   value,
   onChange,
@@ -1272,6 +1295,7 @@ function FieldControl({
   lockedOption,
 }: {
   id?: string
+  describedBy?: string
   field: UiField
   value: unknown
   onChange: (value: unknown) => void
@@ -1289,6 +1313,7 @@ function FieldControl({
           <label className="flex items-center gap-2 text-sm text-gray-700">
             <input
               id={id}
+              aria-describedby={describedBy}
               type="checkbox"
               checked={!!value}
               onChange={(e) => onChange(e.target.checked)}
@@ -1304,6 +1329,7 @@ function FieldControl({
       return (
         <input
           id={id}
+          aria-describedby={describedBy}
           type="number"
           value={value === undefined || value === null ? '' : (value as number | string)}
           min={field.min ?? undefined}
@@ -1319,6 +1345,7 @@ function FieldControl({
       return (
         <textarea
           id={id}
+          aria-describedby={describedBy}
           value={(value as string) || ''}
           onChange={(e) => onChange(e.target.value)}
           disabled={disabled}
@@ -1332,6 +1359,7 @@ function FieldControl({
       return (
         <select
           id={id}
+          aria-describedby={describedBy}
           value={(value as string) || ''}
           onChange={(e) => onChange(e.target.value)}
           disabled={disabled}
@@ -1339,7 +1367,7 @@ function FieldControl({
         >
           <option value="">{field.placeholder || (field.required ? 'Select...' : 'None')}</option>
           {opts.map((opt) => (
-            <option key={opt.value} value={opt.value} title={formatOverridesTooltip(opt.overrides)}>
+            <option key={opt.value} value={opt.value} title={opt.description || formatOverridesTooltip(opt.overrides)}>
               {opt.label || opt.value}
             </option>
           ))}
@@ -1348,14 +1376,14 @@ function FieldControl({
 
     case 'radio':
       return (
-        <div className="mt-2 flex flex-wrap gap-1.5" role="group" aria-labelledby={id ? `${id}-label` : undefined}>
+        <div className="mt-2 flex flex-wrap gap-1.5" role="group" aria-labelledby={id ? `${id}-label` : undefined} aria-describedby={describedBy}>
           {opts.map((opt) => {
             const optionDisabled = disabled || (lockedOption !== undefined && opt.value !== lockedOption)
             return (
               <button
                 key={opt.value}
                 type="button"
-                title={formatOverridesTooltip(opt.overrides)}
+                title={opt.description || formatOverridesTooltip(opt.overrides)}
                 disabled={optionDisabled}
                 onClick={() => onChange(
                   lockedOption !== undefined
@@ -1389,12 +1417,12 @@ function FieldControl({
         onChange(next)
       }
       return (
-        <div className="mt-2 space-y-2" role="group" aria-labelledby={id ? `${id}-label` : undefined}>
+        <div className="mt-2 space-y-2" role="group" aria-labelledby={id ? `${id}-label` : undefined} aria-describedby={describedBy}>
           <div className="flex flex-wrap gap-1.5">
             {opts.map((opt) => (
               <label
                 key={opt.value}
-                title={formatOverridesTooltip(opt.overrides)}
+                title={opt.description || formatOverridesTooltip(opt.overrides)}
                 className={clsx(
                   'flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium border cursor-pointer select-none',
                   selected.includes(opt.value)
@@ -1440,6 +1468,7 @@ function FieldControl({
       return (
         <input
           id={id}
+          aria-describedby={describedBy}
           type="text"
           value={(value as string) || ''}
           onChange={(e) => onChange(e.target.value)}

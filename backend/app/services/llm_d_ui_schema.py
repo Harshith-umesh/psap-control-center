@@ -115,7 +115,48 @@ def augment_schema(schema: ProjectUiSchema) -> None:
         return
 
     fields = {field.key: field for section in schema.modes[0].sections for field in section.fields}
-    fields["model"].options.append(UiOption(value="__custom_model__", label="Custom Hugging Face model"))
+    descriptions_by_field = schema.defaults.pop("llm_d_option_descriptions", {})
+    for field_key, descriptions in descriptions_by_field.items():
+        for option in fields[field_key].options:
+            option.description = descriptions.get(option.value, option.description)
+
+    for option in fields["model"].options:
+        model = option.overrides.get("runtime.model_name")
+        if model:
+            option.description = f"Use {model} with the serving settings in this model preset."
+    fields["model"].options.append(UiOption(
+        value="__custom_model__",
+        label="Custom Hugging Face model",
+        description="Enter a model repository ID for a model outside the preset list.",
+    ))
+
+    presets = {option.value: option.overrides for option in fields["additional_presets"].options}
+    for option in fields["additional_presets"].options:
+        if option.description:
+            continue
+        if option.value.startswith("cluster_"):
+            option.description = f"Load Forge’s environment settings for {option.value.removeprefix('cluster_')}."
+        elif option.value.startswith("deployment-"):
+            profile = option.overrides.get("runtime.deployment_profile")
+            if isinstance(profile, str):
+                option.description = f"Use the {profile} deployment profile."
+        else:
+            option.description = descriptions_by_field.get("workloads", {}).get(option.value, "")
+
+    for option in fields["release_recipe"].options:
+        profile = presets.get(option.value, {}).get("runtime.deployment_profile")
+        if isinstance(profile, str):
+            option.description = f"Run the release workload suite with the {profile} deployment and release reporting."
+        elif isinstance(profile, list):
+            option.description = f"Run the release workload suite across {len(profile)} deployment profiles, with release reporting."
+
+    for option in fields["llm_d_rhoai"].options:
+        version = option.overrides.get("cpt.kpi.labels.product_version")
+        if version:
+            option.description = f"Install the operator with the catalog preset for {version}."
+        elif option.overrides.get("platform.rhoai.custom_catalog.enabled"):
+            option.description = "Install RHOAI from a custom release catalog. Enter its image below."
+
     catalog = _deployment_catalog(
         fetch_yaml(_DEPLOYMENTS), fetch_yaml(_RUNTIME),
         list_yamls(_SCHEDULER_DIRECTORY, extensions=(".yaml", ".yml")),

@@ -1,3 +1,4 @@
+import { useId } from 'react'
 import type { EppTopology, EppWeights } from '../utils/llmDFormState'
 
 export default function LlmDEppTuning({
@@ -15,20 +16,28 @@ export default function LlmDEppTuning({
   modelPeak?: number
   onChange: (key: string, value: unknown) => void
 }) {
+  const peakId = useId()
   if (requiresPeak) {
     return (
-      <label className="mt-3 block text-sm text-gray-700">
-        Peak prefill throughput (tokens/sec){modelPeak === undefined && <span className="ml-0.5 text-red-500">*</span>}
+      <div className="mt-3 text-sm text-gray-700">
+        <label htmlFor={peakId} className="block">
+          Peak prefill throughput (tokens/sec)
+          {modelPeak === undefined && <span aria-hidden="true" className="ml-0.5 text-red-500">*</span>}
+        </label>
         <input
+          id={peakId}
+          aria-describedby={`${peakId}-help`}
+          aria-required={modelPeak === undefined || undefined}
           type="number" step="any" min="0" className="input mt-1"
           value={(values.llm_d_epp_peak as number | '') ?? ''}
           placeholder={modelPeak === undefined ? undefined : String(modelPeak)}
           onChange={(event) => onChange('llm_d_epp_peak', event.target.value === '' ? '' : event.target.valueAsNumber)}
         />
-        <span className="mt-1 block text-xs text-gray-500">
-          {modelPeak === undefined ? 'This model has no Forge calibration preset.' : 'Leave blank to use the model calibration.'}
-        </span>
-      </label>
+        <p id={`${peakId}-help`} className="mt-1 text-xs text-gray-600">
+          The model’s token processing rate during the prompt stage.
+          {' '}{modelPeak === undefined ? 'Enter a value for this model.' : 'Leave blank to use the model preset’s calibration.'}
+        </p>
+      </div>
     )
   }
   if (values.llm_d_epp !== 'rhoai-3.5') return null
@@ -41,7 +50,7 @@ export default function LlmDEppTuning({
     <details className="mt-3 rounded-md border border-gray-200 p-3">
       <summary className="cursor-pointer text-sm font-medium text-gray-700">Tune scorer weights</summary>
       <p className="mt-2 text-xs text-gray-500">
-        Leave a field blank to keep the recipe weight.
+        Higher weights give a scorer more influence when the scheduler ranks replicas. Leave a field blank to keep its recipe weight.
         {tunableTopologies.length > 1 && ' Forge applies the weights to the matching deployment.'}
       </p>
       {tunableTopologies.map((kind) => (
