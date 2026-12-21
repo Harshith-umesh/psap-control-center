@@ -31,7 +31,7 @@ describe('CPT cluster choices from Hearth', () => {
     expect(options.map((option) => option.name)).toEqual(['hera', 'b200', 'mi355x'])
     const amd = options.find((option) => option.name === 'mi355x')
     expect(amd?.gpu_type).toContain('MI355X')
-    expect(amd?.gpu_short_name).toBe('amd')
+    expect(amd?.gpu_short_names).toEqual(['amd'])
   })
 
   it('matches the pipeline allowlist against canonical Hearth names, not display labels or GPU aliases', () => {

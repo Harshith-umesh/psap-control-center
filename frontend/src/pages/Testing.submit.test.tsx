@@ -16,6 +16,7 @@ function submitClient() {
   client.setQueryData(['forge-projects'], [])
   client.setQueryData(['fournos-pipelines'], ['forge-test-only'])
   client.setQueryData(['github-prs'], [])
+  client.setQueryData(['github-releases'], [])
   client.setQueryData(['github-sync-status'], {})
   client.setQueryData(['fournos-work-item-config'], { enabled: false })
   client.setQueryData(['fournos-run-groups', false], [])
@@ -264,5 +265,64 @@ it.each([
     cluster: name,
     gpu_type: gpuType,
     config_overrides: expectedOverrides,
+  })))
+})
+
+it.each([
+  { shortNames: ['mi355x', 'a100'], expected: 'mi355x' },
+  { shortNames: ['amd'], expected: 'amd' },
+  { shortNames: ['amd', 'a100'], expected: 'amd' },
+])('previews and submits the MI355X CPT hardware with Hearth short names $shortNames', async ({ shortNames, expected }) => {
+  const client = submitClient()
+  const pipelineKey = 'cpt-rhaiis-3.6-mi355x'
+  client.setQueryData(['forge-projects'], [{ name: 'rhaiis' }])
+  client.setQueryData(['hearthClusters'], {
+    available: true,
+    clusters: [{ name: 'mi355x', hardware: {
+      gpus: shortNames.map(shortName => shortName === 'a100'
+        ? { short_name: shortName, model: 'NVIDIA-A100', vendor: 'nvidia' }
+        : { short_name: shortName, model: 'AMD Instinct MI355X', vendor: 'amd' }),
+    } }],
+  })
+  client.setQueryData(['project-ui-schema', 'rhaiis'], {
+    found: true,
+    ui_schema: { project: 'rhaiis', modes: [{
+      id: 'cpt', label: 'CPT Pipeline', kind: 'matrix', quick_presets: [], sections: [],
+      pipelines: [{
+        key: pipelineKey, accelerator: 'amd', engine: 'vllm', gpu_type: 'mi355x', clusters: ['mi355x'],
+        models: [{ key: 'gpt-oss-120b', tp: 2, overrides: {} }], workloads: ['profile1'], overrides: {},
+      }],
+    }] },
+  })
+  vi.spyOn(fournosApi, 'getClusterOverview').mockImplementation(async cluster => ({
+    cluster, locks: [], current_jobs: [], recurring_jobs: [],
+  }))
+  const submit = vi.spyOn(fournosApi, 'submitMatrix').mockResolvedValue({ status: 'ok', jobs: [], total: 0 })
+  render(<QueryClientProvider client={client}>
+    <MemoryRouter initialEntries={['/testing?tab=submit&submit_type=forge&submit_step=2']}>
+      <Testing />
+    </MemoryRouter>
+  </QueryClientProvider>)
+
+  const project = screen.getByRole<HTMLOptionElement>('option', { name: 'rhaiis' }).parentElement!
+  fireEvent.change(project, { target: { value: 'rhaiis' } })
+  const pipeline = await screen.findByRole<HTMLOptionElement>('option', { name: pipelineKey })
+  fireEvent.change(pipeline.parentElement!, { target: { value: pipelineKey } })
+  fireEvent.focus(screen.getByPlaceholderText('Search or type a cluster name...'))
+  fireEvent.click(await screen.findByRole('button', { name: /^mi355x\s/ }))
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Use latest main' }))
+
+  const submitButton = screen.getByRole('button', { name: 'Submit CPT Pipeline' })
+  expect(submitButton).toBeEnabled()
+  fireEvent.click(screen.getByRole('button', { name: 'FournosJob YAML Preview' }))
+  const preview = load(screen.getByText(/apiVersion: fournos.dev/).textContent || '')
+  expect(preview).toHaveProperty(['spec', 'hardware'], { gpuType: expected, gpuCount: 2 })
+
+  fireEvent.click(submitButton)
+  await waitFor(() => expect(submit).toHaveBeenCalledWith(expect.objectContaining({
+    cluster: 'mi355x',
+    gpu_type: expected,
+    selected_pipeline_key: pipelineKey,
+    verify_hearth_target: true,
   })))
 })

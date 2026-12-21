@@ -6,7 +6,7 @@ export interface ClusterPickerOption {
   name: string
   provider?: string
   gpu_type?: string
-  gpu_short_name?: string
+  gpu_short_names?: string[]
   gpu_count?: string
 }
 
@@ -32,7 +32,7 @@ export function getHearthClusterOptions(clusters: HearthCluster[]): ClusterPicke
       name: cluster.name,
       provider: 'Hearth',
       ...(gpuType ? { gpu_type: gpuType } : {}),
-      ...(shortNames.length === 1 ? { gpu_short_name: shortNames[0] } : {}),
+      gpu_short_names: shortNames,
       ...(totalGpus ? { gpu_count: String(totalGpus) } : {}),
     }
   })

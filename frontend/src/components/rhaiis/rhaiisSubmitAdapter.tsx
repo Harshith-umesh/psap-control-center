@@ -6,7 +6,7 @@ import { RHAIIS_WORKLOAD_KEYS, normalizeRhaiisOverrides, parseRhaiisOverrideLine
 export interface ProjectSubmitBasics {
   cluster: string
   clusterGpuType?: string
-  clusterGpuShortName?: string
+  clusterGpuShortNames?: string[]
 }
 
 export interface ProjectDerivedState {
@@ -55,6 +55,7 @@ export interface ProjectSubmitAdapter {
     basics: ProjectSubmitBasics,
     activeFields: UiField[],
     values: Record<string, unknown>,
+    cptPipelineGpuType?: string | null,
   ): ProjectDerivedState
   handleFieldChange(context: FieldChangeContext): FieldChangeResult
   appendBasicsArgs(args: string[], basics: ProjectSubmitBasics): void
@@ -250,12 +251,18 @@ const rhaiisSubmitAdapter: ProjectSubmitAdapter = {
     }
   },
 
-  getDerivedState(basics, activeFields, values) {
+  getDerivedState(basics, activeFields, values, cptPipelineGpuType) {
     const modelField = activeFields.find((field) => field.key === 'model')
     const selectedModelTp = modelTpSize(modelField, values.model) || 1
     const tpSize = Math.max(Number(values.tp_size) || selectedModelTp, 1)
+    const hearthShortNames = basics.clusterGpuShortNames ?? []
+    const pipelineGpuType = cptPipelineGpuType?.trim().toLowerCase()
+    // Match the backend's precedence for a CPT target with multiple GPU types.
+    const hearthGpuType = hearthShortNames.length === 1
+      ? hearthShortNames[0]
+      : hearthShortNames.find((shortName) => shortName === pipelineGpuType)
     return {
-      gpuType: basics.clusterGpuShortName || canonicalFournosGpuType(basics.clusterGpuType)
+      gpuType: hearthGpuType || canonicalFournosGpuType(basics.clusterGpuType)
         || CLUSTER_GPU_TYPES[basics.cluster.trim().toLowerCase()]
         || '',
       selectedModelTp,
