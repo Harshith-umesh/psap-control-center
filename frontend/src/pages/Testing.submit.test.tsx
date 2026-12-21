@@ -11,6 +11,9 @@ afterEach(() => { cleanup(); clearSession(); vi.restoreAllMocks() })
 
 function submitClient() {
   setSession({ username: 'viewer', role: 'user' })
+  vi.spyOn(fournosApi, 'getInstalledRhoai').mockResolvedValue({
+    state: 'not_detected', checked_at: '2026-12-21T14:00:00Z',
+  })
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
   client.setQueryData(['clusters', { activeOnly: false }], { clusters: [], total: 0 })
   client.setQueryData(['forge-projects'], [])
@@ -30,6 +33,9 @@ it.each([
   { schema: false, cluster: 'janus', gpuType: 'h200', gpuCount: 2 },
 ])('previews and submits the llm-d reservation for $cluster (schema $schema)', async ({ schema, cluster, gpuType, gpuCount }) => {
   const client = submitClient()
+  const lookup = vi.mocked(fournosApi.getInstalledRhoai).mockImplementation(async (name) => ({
+    state: 'installed', version: name === 'b200' ? '3.5.4' : '3.6.0', checked_at: '2026-12-21T14:00:00Z',
+  }))
   client.setQueryData(['forge-projects'], [{ name: 'llm_d' }])
   client.setQueryData(['clusters', { activeOnly: false }], { clusters: [
     { id: 'dodo', name: 'dodo', gpu_type: 'NVIDIA H100 80GB HBM3' },
@@ -64,6 +70,17 @@ it.each([
   fireEvent.change(project, { target: { value: 'llm_d' } })
   fireEvent.focus(screen.getByPlaceholderText('Search or type a cluster name...'))
   fireEvent.click(await screen.findByRole('button', { name: new RegExp(`^${cluster}\\s`) }))
+  expect(await screen.findByText(cluster === 'b200' ? '3.5.4' : '3.6.0')).toBeVisible()
+  expect(lookup).toHaveBeenLastCalledWith(cluster, expect.any(AbortSignal))
+  if (cluster === 'janus' && schema) {
+    const clusterInput = screen.getByPlaceholderText('Search or type a cluster name...')
+    fireEvent.focus(clusterInput)
+    fireEvent.click(await screen.findByRole('button', { name: /^b200\s/ }))
+    expect(screen.queryByText('3.6.0')).toBeNull()
+    expect(await screen.findByText('3.5.4')).toBeVisible()
+    fireEvent.focus(clusterInput)
+    fireEvent.click(await screen.findByRole('button', { name: /^janus\s/ }))
+  }
   const type = screen.getByRole('combobox', { name: 'GPU type' })
   const next = screen.getByRole('button', { name: schema ? 'Submit Job' : 'Next: Project Details' })
   expect(next).toBeDisabled()

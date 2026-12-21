@@ -2,6 +2,7 @@ import base64
 import unittest
 
 from app.services import rhaiis_inference_logs as inference_logs
+from app.services.target_cluster import TargetClusterError, decode_kubeconfig
 
 
 class RHAIISInferenceLogTests(unittest.TestCase):
@@ -42,12 +43,12 @@ class RHAIISInferenceLogTests(unittest.TestCase):
         self.assertIsNone(inference_logs.get_inference_service_reference(job))
 
     def test_kubeconfig_secret_must_contain_encoded_kubeconfig(self):
-        with self.assertRaises(inference_logs.InferenceLogsError) as raised:
-            inference_logs._decode_kubeconfig(None)
+        with self.assertRaises(TargetClusterError) as raised:
+            decode_kubeconfig(None)
         self.assertEqual(raised.exception.status_code, 503)
 
         raw = b"current-context: test\ncontexts:\n- name: test\n"
-        kubeconfig = inference_logs._decode_kubeconfig({
+        kubeconfig = decode_kubeconfig({
             "data": {"kubeconfig": base64.b64encode(raw).decode("ascii")}
         })
         self.assertEqual(kubeconfig["current-context"], "test")

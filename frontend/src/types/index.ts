@@ -367,6 +367,13 @@ export interface HearthClusterListResponse {
   available: boolean
 }
 
+export interface InstalledRhoai {
+  state: 'installed' | 'not_detected' | 'unavailable'
+  version?: string | null
+  message?: string | null
+  checked_at: string
+}
+
 export interface HearthStatus {
   cluster_names?: string[]
   available: boolean

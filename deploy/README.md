@@ -232,13 +232,15 @@ the configured namespaces:
   deployment; the Control Center watcher archives jobs from this namespace.
 - Testing actions additionally require the corresponding `create`, `patch`, or
   `delete` permission on `fournosjobs.fournos.dev`.
-- RHAIIS inference-server logs additionally require `get` access to the
-  target-cluster kubeconfig Secrets in `TARGET_CLUSTER_SECRETS_NAMESPACE`
-  (default: `psap-secrets`). The backend uses the Secret named
-  `kubeconfig-<cluster>` only for a currently running RHAIIS job. It never
-  returns credential data to the browser, and it authorizes log access only
-  for the job requester or an administrator. Apply this permission only to
-  the management-cluster identity used by Control Center.
+- RHAIIS inference-server logs and the llm-d installed RHOAI version check use
+  `get` access to the workload kubeconfig Secret `kubeconfig-<cluster>` in
+  `TARGET_CLUSTER_SECRETS_NAMESPACE` (default: `psap-secrets`). An authenticated
+  llm-d submitter receives only the installed operator version and lookup
+  status. Log access remains restricted to the requester or an administrator
+  while the RHAIIS job is in its test step.
+- The llm-d check reads `clusterserviceversions.operators.coreos.com` in the
+  workload cluster's `redhat-ods-operator` namespace. If the kubeconfig cannot
+  list those objects, the form shows that the version is unavailable.
 
 Use the same kubeconfig that will be supplied to Control Center to verify the
 timeline permissions:
@@ -290,7 +292,7 @@ that state. The connected user usually cannot grant this permission to itself;
 the Role and RoleBinding must be created by an appropriately authorized
 management-cluster user.
 
-For inference-server logs, grant only `get` on the specific kubeconfig Secrets
+For inference-server logs and the RHOAI version check, grant only `get` on the specific kubeconfig Secrets
 the Control Center should be allowed to use. Replace the example names and
 subject with the target clusters and management-cluster identity configured in
 Control Center. No `list` permission is needed:

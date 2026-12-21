@@ -2,16 +2,14 @@
 
 from __future__ import annotations
 
-import base64
 import logging
 import re
 from collections.abc import Callable
 
-import yaml
-from kubernetes import client, config as k8s_config
+from kubernetes import client
 from kubernetes.client.rest import ApiException
 
-from app.core.config import settings
+from app.services.target_cluster import TargetClusterError, connect_target_cluster, is_dns_label
 
 logger = logging.getLogger(__name__)
 
@@ -21,21 +19,16 @@ _KSERVE_PLURAL = "inferenceservices"
 _INFERENCE_CONTAINER = "kserve-container"
 _INFERENCE_POD_LABEL = "serving.kserve.io/inferenceservice"
 _RUN_LABEL = "deployment_uuid"
-_DNS_LABEL = re.compile(r"^[a-z0-9](?:[-a-z0-9]*[a-z0-9])?$")
 _K8S_LABEL = re.compile(r"^[A-Za-z0-9](?:[-A-Za-z0-9_.]*[A-Za-z0-9])?$")
 
 
-class InferenceLogsError(Exception):
-    def __init__(self, status_code: int, detail: str):
-        super().__init__(detail)
-        self.status_code = status_code
-        self.detail = detail
+class InferenceLogsError(TargetClusterError):
+    pass
 
 
 def _valid_dns_name(value: str, max_length: int = 253) -> bool:
     return bool(value and len(value) <= max_length) and all(
-        label and len(label) <= 63 and _DNS_LABEL.fullmatch(label)
-        for label in value.split(".")
+        is_dns_label(label) for label in value.split(".")
     )
 
 
@@ -67,25 +60,6 @@ def get_inference_service_reference(job: dict) -> dict | None:
     return None
 
 
-def _decode_kubeconfig(secret: dict | None) -> dict:
-    encoded = ((secret or {}).get("data") or {}).get("kubeconfig")
-    if not encoded:
-        raise InferenceLogsError(503, "Target-cluster credentials are unavailable or malformed.")
-    try:
-        raw = base64.b64decode(encoded, validate=True)
-        kubeconfig = yaml.safe_load(raw)
-    except Exception as exc:
-        raise InferenceLogsError(503, "Target-cluster credentials are unavailable or malformed.") from exc
-    if not isinstance(kubeconfig, dict):
-        raise InferenceLogsError(503, "Target-cluster credentials are unavailable or malformed.")
-    if not kubeconfig.get("current-context"):
-        contexts = kubeconfig.get("contexts") or []
-        if not contexts or not isinstance(contexts[0], dict) or not contexts[0].get("name"):
-            raise InferenceLogsError(503, "Target-cluster credentials are unavailable or malformed.")
-        kubeconfig["current-context"] = contexts[0]["name"]
-    return kubeconfig
-
-
 def _waiting(message: str) -> dict:
     return {
         "pod": None,
@@ -105,30 +79,12 @@ def get_inference_server_logs(
     spec = job.get("spec") or {}
     cluster = str(spec.get("cluster") or "")
     reference = get_inference_service_reference(job)
-    if len(cluster) > 63 or not _DNS_LABEL.fullmatch(cluster):
+    if not is_dns_label(cluster):
         raise InferenceLogsError(409, "The FournosJob has no valid target cluster.")
     if reference is None:
         raise InferenceLogsError(409, "Forge has not published an active inference-service reference.")
 
-    try:
-        secret = secret_reader(
-            f"kubeconfig-{cluster}", settings.TARGET_CLUSTER_SECRETS_NAMESPACE
-        )
-    except ApiException as exc:
-        logger.warning("Cannot read target cluster credentials (status=%s)", exc.status)
-        raise InferenceLogsError(503, "Target-cluster credentials could not be read.") from exc
-    except RuntimeError as exc:
-        logger.warning("Cannot access management-cluster Secret API: %s", exc)
-        raise InferenceLogsError(503, "Target-cluster credentials could not be read.") from exc
-
-    kubeconfig = _decode_kubeconfig(secret)
-    try:
-        target_client = k8s_config.new_client_from_config_dict(kubeconfig)
-    except Exception as exc:
-        logger.warning("Could not initialize target-cluster client", exc_info=True)
-        raise InferenceLogsError(502, "Could not connect to the target cluster.") from exc
-
-    try:
+    with connect_target_cluster(cluster, secret_reader) as target_client:
         target_custom = client.CustomObjectsApi(target_client)
         try:
             isvc = target_custom.get_namespaced_custom_object(
@@ -195,8 +151,3 @@ def get_inference_server_logs(
             "logs": logs,
             "message": "",
         }
-    finally:
-        try:
-            target_client.close()
-        except Exception:
-            logger.debug("Could not close target cluster client", exc_info=True)

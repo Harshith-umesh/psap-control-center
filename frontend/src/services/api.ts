@@ -23,6 +23,7 @@ import type {
   HearthClusterListResponse,
   HearthStatus,
   HearthConnectResponse,
+  InstalledRhoai,
   BillingReport,
   CostRefreshStatus,
   HistoryPreferenceResponse,
@@ -832,6 +833,13 @@ export const fournosApi = {
     const { data } = await api.get<import('../utils/llmDFormState').LlmDCatalog>(
       '/fournos/projects/llm_d/deployment-catalog', { params: { revision }, signal },
     )
+    return data
+  },
+
+  getInstalledRhoai: async (cluster: string, signal: AbortSignal) => {
+    const { data } = await api.get<InstalledRhoai>('/fournos/projects/llm_d/installed-rhoai', {
+      params: { cluster }, signal,
+    })
     return data
   },
 

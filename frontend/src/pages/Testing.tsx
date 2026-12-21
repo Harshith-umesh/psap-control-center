@@ -41,6 +41,7 @@ import ReviewRow, { ReviewSection } from '../components/ReviewRow'
 import YamlPreview from '../components/YamlPreview'
 import SearchableSelect from '../components/SearchableSelect'
 import LlmDGpuReservation, { llmDGpuOptions } from '../components/LlmDGpuReservation'
+import LlmDInstalledRhoai from '../components/LlmDInstalledRhoai'
 import EditableCombobox from '../components/EditableCombobox'
 import { getForgeProjectUiSettings } from '../projects/forge'
 import { buildSingleJobPreview, toYamlPreview, withVersionOverride } from '../utils/fournosJobPreview'
@@ -1141,6 +1142,9 @@ function SubmitForm({ onSubmitted }: { onSubmitted?: (name: string) => void }) {
                   ? 'No Hearth clusters match the selected CPT pipeline.'
                   : isLlmD ? 'No clusters are available from Hearth.' : 'No RHAIIS clusters are available from Hearth.'}
               />
+              {isLlmD && submissionCluster.trim() && (
+                <LlmDInstalledRhoai cluster={submissionCluster.trim()} signedIn={isAuthenticated()} />
+              )}
               {useHearthForRhaiis && !useHearthForCpt && hearthClustersData?.available && cluster.trim() && !submissionCluster && (
                 <p className="mt-1 text-xs font-medium text-amber-700">Select a cluster ID from Hearth.</p>
               )}

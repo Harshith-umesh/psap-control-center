@@ -58,6 +58,7 @@ from app.schemas.fournos import (
     HistoryPreferenceUpdate,
     HistoryViewState,
     HoldSlotRequest,
+    InstalledRhoaiResponse,
     JobEventResponse,
     JobListResponse,
     PullRequestSelection,
@@ -87,12 +88,12 @@ from app.services import fournos_db_service as db_svc
 from app.services import cpt_run_views
 from app.services.job_user_associations import AccountDirectory, load_directory
 from app.services.job_name_search import compile_job_name_pattern
-from app.services import rhaiis_inference_logs, rhaiis_submission
+from app.services import rhaiis_inference_logs, rhaiis_submission, target_cluster
 from app.services import fournos_k8s_client as k8s
 from app.services.hearth_service import get_hearth_service
 from app.services import cpt_run_versions, pipeline_definitions
 from app.services import project_adapters
-from app.services import llm_d_ui_schema, project_ui_schema, recurring_schedule
+from app.services import llm_d_cluster, llm_d_ui_schema, project_ui_schema, recurring_schedule
 from app.services.source_provenance import clear_changed_build_snapshot, extract_source_request_fields
 from app.services.failure_details import (
     first_actionable_failure,
@@ -1640,7 +1641,7 @@ async def get_rhaiis_inference_logs(
             k8s.get_secret,
             tail_lines=300,
         )
-    except rhaiis_inference_logs.InferenceLogsError as exc:
+    except target_cluster.TargetClusterError as exc:
         raise HTTPException(exc.status_code, exc.detail) from exc
 
 
@@ -3152,6 +3153,16 @@ async def project_ui_schema_refresh(project_name: str, _=Depends(require_auth)):
         )
     schema = await project_ui_schema.get_schema(project_name)
     return {"status": "ok", "found": schema is not None}
+
+
+@router.get("/projects/llm_d/installed-rhoai", response_model=InstalledRhoaiResponse)
+async def llm_d_installed_rhoai(
+    response: Response,
+    cluster: str = Query(min_length=1, max_length=63, pattern=r"^[a-z0-9](?:[-a-z0-9]*[a-z0-9])?$"),
+    _user=Depends(require_auth),
+) -> InstalledRhoaiResponse:
+    response.headers["Cache-Control"] = "private, no-store"
+    return await asyncio.to_thread(llm_d_cluster.get_installed_rhoai, cluster, k8s.get_secret)
 
 
 @router.get("/projects/llm_d/deployment-catalog")

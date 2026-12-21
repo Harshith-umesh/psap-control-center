@@ -23,6 +23,13 @@ def _validate_fournos_gpu_type(value: str) -> str:
 
 # -- Job schemas --
 
+class InstalledRhoaiResponse(BaseModel):
+    state: Literal["installed", "not_detected", "unavailable"]
+    version: str | None = None
+    message: str | None = None
+    checked_at: datetime
+
+
 class ArtifactEntry(BaseModel):
     path: str
     is_dir: bool
