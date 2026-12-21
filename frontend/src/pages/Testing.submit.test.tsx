@@ -334,6 +334,7 @@ it.each([
 it('keeps llm-d release presets, workload order, and typed overrides identical in the preview and submit request', async () => {
   const client = submitClient()
   client.setQueryData(['forge-projects'], [{ name: 'llm_d', cluster: 'janus' }])
+  client.setQueryData(['github-releases'], [{ tag_name: 'v0.24.0', name: 'Forge v0.24.0' }])
   client.setQueryData(['hearthClusters'], { available: true, clusters: [{ name: 'janus' }] })
   client.setQueryData(['project-ui-schema', 'llm_d'], {
     found: true, namespace: 'psap-automation', ttl: '12h',
@@ -374,6 +375,16 @@ it('keeps llm-d release presets, workload order, and typed overrides identical i
 
   const project = screen.getByRole<HTMLOptionElement>('option', { name: 'llm-d' }).parentElement!
   fireEvent.change(project, { target: { value: 'llm_d' } })
+  const buildRef = screen.getByLabelText('Commit SHA or Release Tag')
+  expect(buildRef).not.toBeRequired()
+  expect(screen.getByText(/Leave blank to use the Forge image/)).toBeVisible()
+  fireEvent.change(screen.getByLabelText('Published Forge releases'), { target: { value: 'v0.24.0' } })
+  expect(buildRef).toHaveValue('v0.24.0')
+  expect(load(screen.getByText(/apiVersion: fournos.dev/).textContent || ''))
+    .toHaveProperty(['spec', 'env', 'PULL_PULL_SHA'], 'v0.24.0')
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Use latest main' }))
+  expect(buildRef).toBeDisabled()
+  expect(buildRef).toHaveValue('')
   fireEvent.change(screen.getByLabelText('Release recipe', { exact: false }), {
     target: { value: 'cpt-release-testing-gemma-4-26b-fp8' },
   })
@@ -394,9 +405,11 @@ it('keeps llm-d release presets, workload order, and typed overrides identical i
   const preview = load(screen.getByText(/apiVersion: fournos.dev/).textContent || '')
   expect(preview).toMatchObject({
     metadata: { namespace: 'psap-automation' },
-    spec: { ttl: '12h', executionEngine: { forge: { project: 'llm_d', args, configOverrides } } },
+    spec: { ttl: '12h', env: { PULL_PULL_SHA: 'main' }, executionEngine: { forge: { project: 'llm_d', args, configOverrides } } },
   })
   fireEvent.click(screen.getByRole('button', { name: 'Submit Job' }))
   await waitFor(() => expect(submit).toHaveBeenCalledTimes(1))
-  expect(submit.mock.calls[0][0]).toMatchObject({ project: 'llm_d', args, config_overrides: configOverrides })
+  expect(submit.mock.calls[0][0]).toMatchObject({
+    project: 'llm_d', args, config_overrides: configOverrides, use_latest_main: true, pull_sha: '',
+  })
 })

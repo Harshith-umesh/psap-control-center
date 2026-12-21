@@ -445,9 +445,8 @@ class SubmitJobRequest(BaseModel):
     config_overrides: Dict[str, Any] = Field(default_factory=dict)
     pull_request: Optional[PullRequestSelection] = None
     pull_sha: str = ""
-    # RHAIIS requires either a pinned commit/release/PR SHA or an explicit
-    # opt-in to the moving main branch. The backend validates this rather
-    # than relying only on the browser form.
+    # Explicitly select the moving main branch. RHAIIS requires a source,
+    # while llm-d can also use the pipeline’s configured image.
     use_latest_main: bool = False
     priority: Optional[str] = None
     gpu_type: str = ""

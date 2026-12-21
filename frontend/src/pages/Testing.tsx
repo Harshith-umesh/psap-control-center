@@ -41,7 +41,7 @@ import YamlPreview from '../components/YamlPreview'
 import SearchableSelect from '../components/SearchableSelect'
 import LlmDGpuReservation, { llmDGpuOptions } from '../components/LlmDGpuReservation'
 import EditableCombobox from '../components/EditableCombobox'
-import { getForgeProjectUiSettings } from '../projects/rhaiis'
+import { getForgeProjectUiSettings } from '../projects/forge'
 import { buildSingleJobPreview, toYamlPreview, withVersionOverride } from '../utils/fournosJobPreview'
 import { workItemFromInput } from '../utils/workItems'
 import RunGroupSelector from '../components/RunGroupSelector'
@@ -766,7 +766,7 @@ function SubmitForm({ onSubmitted }: { onSubmitted?: (name: string) => void }) {
   // gets a fully dynamic form for free — see docs/ui-schema-spec.md.
   const refreshUiSchema = useRefreshProjectUiSchema()
   const projectUiSettings = getForgeProjectUiSettings(project)
-  const { data: githubReleases } = useGithubReleases(projectUiSettings.loadsPublishedReleases)
+  const { data: githubReleases } = useGithubReleases(projectUiSettings.offersBuildSourceChoices)
   const buildSourceValid = !projectUiSettings.requiresBuildSource || useLatestMain || !!pullSha.trim()
 
   const showVersion = VERSION_PROJECTS.includes(project)
@@ -1233,16 +1233,16 @@ function SubmitForm({ onSubmitted }: { onSubmitted?: (name: string) => void }) {
             </div>
           )}
 
-          {/* Pull Request picker */}
+          {/* Forge build source */}
           <div className="relative">
             <div className="flex items-center justify-between">
-              <label className="block text-sm font-medium text-gray-700">
+              <label htmlFor="forge-pr-search" className="block text-sm font-medium text-gray-700">
                 {projectUiSettings.buildSourceLabel}
                 {projectUiSettings.requiresBuildSource && <span className="text-red-500 ml-0.5">*</span>}
                 {!projectUiSettings.requiresBuildSource && <span className="text-gray-400 font-normal ml-1">(optional)</span>}
               </label>
               <div className="flex items-center gap-2">
-                {projectUiSettings.requiresBuildSource && (selectedPR || pullSha || buildSourceInput || useLatestMain || prSearch) && (
+                {projectUiSettings.offersBuildSourceChoices && (selectedPR || pullSha || buildSourceInput || useLatestMain || prSearch) && (
                   <button
                     type="button"
                     onClick={clearBuildSource}
@@ -1273,35 +1273,40 @@ function SubmitForm({ onSubmitted }: { onSubmitted?: (name: string) => void }) {
               </div>
             </div>
             <input
+              id="forge-pr-search"
               type="text"
               value={prSearch}
               onChange={(e) => { setPrSearch(e.target.value); setPrDropdownOpen(true); setPullSha(''); setSelectedPR(null); setBuildSourceInput('') }}
               onFocus={() => setPrDropdownOpen(true)}
-              disabled={projectUiSettings.requiresBuildSource && useLatestMain}
+              disabled={projectUiSettings.offersBuildSourceChoices && useLatestMain}
               className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm disabled:bg-gray-100 disabled:text-gray-400"
               placeholder="Search PRs by number, title, or author..."
             />
-            {pullSha && (
+            {pullSha && (selectedPR || !projectUiSettings.offersBuildSourceChoices) && (
               <p className="mt-1 text-xs text-gray-500">
                 HEAD SHA: <code className="text-indigo-600 font-mono">{pullSha}</code>
               </p>
             )}
-            {selectedPR && projectUiSettings.requiresBuildSource && (
+            {selectedPR && projectUiSettings.offersBuildSourceChoices && (
               <p className="mt-2 text-xs text-indigo-700" role="status">
                 Pull request #{selectedPR.number} is the selected build source. Clear or change the PR to use a commit SHA, release tag, or latest main.
               </p>
             )}
-            {!pullSha && !projectUiSettings.requiresBuildSource && (
+            {!pullSha && !projectUiSettings.offersBuildSourceChoices && (
               <p className="mt-1 text-xs text-gray-400">
                 {githubPRs ? `${githubPRs.length} open PR(s) loaded from Forge repo.` : 'Loading PRs...'}
                 {' '}Forge will build from this commit instead of the default image.
               </p>
             )}
-            {projectUiSettings.requiresBuildSource && (
+            {isLlmD && !pullSha && !useLatestMain && (
+              <p className="mt-1 text-xs text-gray-500">Leave blank to use the Forge image configured for the selected pipeline.</p>
+            )}
+            {projectUiSettings.offersBuildSourceChoices && (
               <>
                 <div className="mt-3">
-                  <label className="block text-sm font-medium text-gray-700">Commit SHA or Release Tag</label>
+                  <label htmlFor="forge-build-ref" className="block text-sm font-medium text-gray-700">Commit SHA or Release Tag</label>
                   <input
+                    id="forge-build-ref"
                     type="text"
                     value={buildSourceInput}
                     onChange={(e) => {
@@ -1312,15 +1317,16 @@ function SubmitForm({ onSubmitted }: { onSubmitted?: (name: string) => void }) {
                       setUseLatestMain(false)
                     }}
                     disabled={useLatestMain || !!selectedPR}
-                    required={!useLatestMain && !pullSha}
+                    required={projectUiSettings.requiresBuildSource && !useLatestMain && !pullSha}
                     className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm disabled:bg-gray-100 disabled:text-gray-400"
                     placeholder="e.g. 711b5b24... or v0.24.0"
                   />
                   <p className="mt-1 text-xs text-gray-400">Pin a commit, PR HEAD SHA, or published Forge release for reproducible runs.</p>
                 </div>
                 <div className="mt-3">
-                  <label className="block text-sm font-medium text-gray-700">Published Forge releases</label>
+                  <label htmlFor="forge-build-release" className="block text-sm font-medium text-gray-700">Published Forge releases</label>
                   <select
+                    id="forge-build-release"
                     value={buildSourceInput}
                     onChange={(e) => {
                       const value = e.target.value
@@ -1355,6 +1361,7 @@ function SubmitForm({ onSubmitted }: { onSubmitted?: (name: string) => void }) {
                           setSelectedPR(null)
                           setBuildSourceInput('')
                           setPrSearch('')
+                          setPrDropdownOpen(false)
                         }
                       }}
                       className="rounded border-gray-300 text-indigo-600"
@@ -1553,7 +1560,7 @@ function SubmitForm({ onSubmitted }: { onSubmitted?: (name: string) => void }) {
               {owner && <ReviewRow label="Requested by" value={owner} />}
               <ReviewRow label="Priority" value={priority || 'Cluster default (no priority class)'} />
               {exclusive && <ReviewRow label="Exclusive" value="Yes" />}
-              {projectUiSettings.requiresBuildSource && useLatestMain && <ReviewRow label={projectUiSettings.buildSourceLabel} value="Latest main (un-pinned)" />}
+              {projectUiSettings.offersBuildSourceChoices && useLatestMain && <ReviewRow label={projectUiSettings.buildSourceLabel} value="Latest main (un-pinned)" />}
               {pullSha && <ReviewRow label={projectUiSettings.buildSourceLabel} value={prSearch || pullSha} mono={!prSearch} />}
               {workItems.map((item) => (
                 <ReviewRow key={`${item.provider}-${item.key || item.url}`} label="Work item" value={item.key || item.url} />

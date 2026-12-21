@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from typing import Any, Callable
 
+from fastapi import HTTPException
+
 from app.schemas.ui_schema import ProjectUiSchema
 from app.services import llm_d_ui_schema, rhaiis_submission, rhaiis_ui_schema
 
@@ -29,10 +31,21 @@ def augment_schema(project: str, schema: ProjectUiSchema) -> None:
         augmenter(schema)
 
 
-def resolve_build_source(project: str, pull_sha: str, use_latest_main: bool) -> str:
-    if project == "rhaiis":
-        return rhaiis_submission.resolve_build_source(pull_sha, use_latest_main)
-    return pull_sha.strip()
+def resolve_build_source(
+    project: str, pull_sha: str, use_latest_main: bool, *, has_pull_request: bool = False
+) -> str:
+    revision = pull_sha.strip()
+    if project not in {"rhaiis", "llm_d"}:
+        return revision
+    has_pin = bool(revision) or has_pull_request
+    if use_latest_main and has_pin:
+        raise HTTPException(400, "Choose either a pinned build source or latest main, not both.")
+    if not use_latest_main and not has_pin and project == "rhaiis":
+        raise HTTPException(
+            400,
+            "RHAIIS build source is required: choose a PR, commit SHA, release tag, or latest main.",
+        )
+    return "main" if use_latest_main else revision
 
 
 def normalize_overrides(project: str, overrides: dict[str, Any]) -> dict[str, Any]:

@@ -2,23 +2,31 @@ export interface ForgeProjectUiSettings {
   requiresBuildSource: boolean
   buildSourceLabel: string
   defaultPipeline: string
-  loadsPublishedReleases: boolean
+  offersBuildSourceChoices: boolean
 }
 
 const DEFAULT_SETTINGS: ForgeProjectUiSettings = {
   requiresBuildSource: false,
   buildSourceLabel: 'Pull Request',
   defaultPipeline: 'forge-test-only',
-  loadsPublishedReleases: false,
+  offersBuildSourceChoices: false,
 }
 
 export const RHAIIS_UI_SETTINGS: ForgeProjectUiSettings = {
   requiresBuildSource: true,
-  buildSourceLabel: 'Build Source',
+  buildSourceLabel: 'Build source',
   defaultPipeline: 'forge-full',
-  loadsPublishedReleases: true,
+  offersBuildSourceChoices: true,
+}
+
+const LLM_D_UI_SETTINGS: ForgeProjectUiSettings = {
+  ...DEFAULT_SETTINGS,
+  buildSourceLabel: RHAIIS_UI_SETTINGS.buildSourceLabel,
+  offersBuildSourceChoices: true,
 }
 
 export function getForgeProjectUiSettings(project: string): ForgeProjectUiSettings {
-  return project === 'rhaiis' ? RHAIIS_UI_SETTINGS : DEFAULT_SETTINGS
+  if (project === 'rhaiis') return RHAIIS_UI_SETTINGS
+  if (project === 'llm_d') return LLM_D_UI_SETTINGS
+  return DEFAULT_SETTINGS
 }

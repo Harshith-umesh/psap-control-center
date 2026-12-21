@@ -229,7 +229,8 @@ async def _resolve_source_request(
 # module before the RHAIIS adapter was split into its own service.
 def _resolve_build_source(req: SubmitJobRequest | SubmitMatrixRequest) -> str:
     return project_adapters.resolve_build_source(
-        req.project, req.pull_sha, req.use_latest_main
+        req.project, req.pull_sha, req.use_latest_main,
+        has_pull_request=req.pull_request is not None,
     )
 
 
@@ -2128,9 +2129,7 @@ async def submit_job(req: SubmitJobRequest, user=Depends(require_auth)):
         req.project, dict(req.config_overrides)
     )
     owner = _verified_owner(user)
-    resolved_pull_sha = project_adapters.resolve_build_source(
-        req.project, req.pull_sha, req.use_latest_main
-    )
+    resolved_pull_sha = _resolve_build_source(req)
     env, source_fields = await _resolve_source_request(
         req.pull_request, resolved_pull_sha
     )
@@ -2833,9 +2832,7 @@ async def submit_matrix(req: SubmitMatrixRequest, user=Depends(require_auth)):
             )
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
-    resolved_pull_sha = project_adapters.resolve_build_source(
-        req.project, req.pull_sha, req.use_latest_main
-    )
+    resolved_pull_sha = _resolve_build_source(req)
     source_env, source_fields = await _resolve_source_request(
         req.pull_request, resolved_pull_sha
     )

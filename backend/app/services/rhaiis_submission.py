@@ -15,21 +15,6 @@ from typing import Any
 from fastapi import HTTPException
 
 
-def resolve_build_source(pull_sha: str, use_latest_main: bool) -> str:
-    """Validate and normalize the RHAIIS build-source controls."""
-    pull_sha = pull_sha.strip()
-    if use_latest_main and pull_sha:
-        raise HTTPException(
-            400, "Choose either a pinned build source or latest main, not both."
-        )
-    if not use_latest_main and not pull_sha:
-        raise HTTPException(
-            400,
-            "RHAIIS build source is required: choose a PR, commit SHA, release tag, or latest main.",
-        )
-    return "main" if use_latest_main else pull_sha
-
-
 WORKLOAD_KEY = "tests.rhaiis.workload_key"
 WORKLOAD_KEYS = "tests.rhaiis.workload_keys"
 CPT_SECRET_REFS = ("psap-forge-dashboard-s3", "psap-forge-notifications")
