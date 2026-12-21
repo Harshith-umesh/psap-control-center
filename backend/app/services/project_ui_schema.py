@@ -104,6 +104,8 @@ def _iter_ref_entries(
     if ref.path:
         full_path = _orchestration_path(project, ref.path)
         data = fetch_yaml(full_path)
+        for key in ref.key_path.split(".") if ref.key_path else ():
+            data = data.get(key) if isinstance(data, dict) else None
         if pool:
             yield from _as_preset_map(full_path, data).items()
         elif isinstance(data, dict):
@@ -435,9 +437,9 @@ def _build_options_from_ref(project: str, ref: UiOptionsRef) -> List[UiOption]:
     self-tagged pool to partition), or a plain flat preset list.
     """
     options: List[UiOption] = []
-    seen = set()
+    seen = set(ref.exclude_keys)
     for key, val in _iter_ref_entries(project, ref):
-        if key in seen:
+        if key in seen or (ref.key_prefix and not key.startswith(ref.key_prefix)):
             continue
         seen.add(key)
         value: object = key
@@ -540,6 +542,7 @@ def fetch_schema(
             raise
         return None
 
+    schema = project_adapters.prepare_schema(project, schema)
     return _resolve_schema(project, schema, strict=strict)
 
 

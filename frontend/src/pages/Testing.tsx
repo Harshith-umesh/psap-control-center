@@ -770,10 +770,8 @@ function SubmitForm({ onSubmitted }: { onSubmitted?: (name: string) => void }) {
   const buildSourceValid = !projectUiSettings.requiresBuildSource || useLatestMain || !!pullSha.trim()
 
   const showVersion = VERSION_PROJECTS.includes(project)
-  // RHAIIS follows the FourNos dashboard's continuous form: choose the
-  // project, configure one job or a CPT matrix, inspect YAML, then submit.
-  // Other projects retain the generic multi-step Control Center wizard.
   const rhaiisSinglePage = jobType === 'forge' && project === 'rhaiis'
+  const projectSinglePage = rhaiisSinglePage || (isLlmD && (!!dynamicSchema || isFetchingUiSchema))
 
   const handleRhaiisCptModeChange = useCallback((isCptMode: boolean) => {
     setRhaiisCptMode(isCptMode)
@@ -895,7 +893,7 @@ function SubmitForm({ onSubmitted }: { onSubmitted?: (name: string) => void }) {
           : ['Job Type']
 
   const outerMaxWidth =
-    rhaiisSinglePage
+    projectSinglePage
       ? 'max-w-6xl'
       : jobType === 'forge' && step === 4
       ? 'max-w-5xl'
@@ -905,7 +903,7 @@ function SubmitForm({ onSubmitted }: { onSubmitted?: (name: string) => void }) {
 
   return (
     <div className={clsx('submit-page mx-auto space-y-6', outerMaxWidth)}>
-      {step > 1 && !rhaiisSinglePage && <WizardSteps steps={wizardSteps} current={step} />}
+      {step > 1 && !projectSinglePage && <WizardSteps steps={wizardSteps} current={step} />}
 
       {step === 1 && (
         <div className="text-center">
@@ -1106,7 +1104,7 @@ function SubmitForm({ onSubmitted }: { onSubmitted?: (name: string) => void }) {
             </div>
             <select value={project} onChange={(e) => handleProjectChange(e.target.value)} className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm" required>
               <option value="">Select a project</option>
-              {(projects || []).map((p: ForgeProject) => <option key={p.name} value={p.name}>{p.name}</option>)}
+              {(projects || []).map((p: ForgeProject) => <option key={p.name} value={p.name}>{p.name === 'llm_d' ? 'llm-d' : p.name}</option>)}
             </select>
           </div>
 
@@ -1422,11 +1420,7 @@ function SubmitForm({ onSubmitted }: { onSubmitted?: (name: string) => void }) {
             <RunGroupSelector selectedIds={runGroupIds} onChange={setRunGroupIds} />
           </div>
 
-          {rhaiisSinglePage ? (
-            <p className="border-t border-gray-100 pt-3 text-xs text-gray-500">
-              Configure the RHAIIS job below, review the generated FournosJob YAML, and submit from the bottom of this form.
-            </p>
-          ) : (
+          {!projectSinglePage && (
             <div className="flex items-center justify-between pt-2">
               <button
                 type="button"
@@ -1462,11 +1456,13 @@ function SubmitForm({ onSubmitted }: { onSubmitted?: (name: string) => void }) {
       )}
 
       {/* Keep each project's draft mounted while editing Basics in the wizard. */}
-      {jobType === 'forge' && dynamicSchema && (!rhaiisSinglePage || step === 2) && (
+      {jobType === 'forge' && dynamicSchema && (!projectSinglePage || step === 2) && (
         <DynamicSubmitForm
           key={project}
           project={project}
           schema={dynamicSchema}
+          previewNamespace={uiSchemaResp?.namespace}
+          previewTtl={uiSchemaResp?.ttl}
           basics={{
             cluster: submissionCluster,
             clusterGpuType: selectedCluster?.gpu_type,
@@ -1474,9 +1470,9 @@ function SubmitForm({ onSubmitted }: { onSubmitted?: (name: string) => void }) {
             pipeline, owner, priority, exclusive, pullSha, pullRequest, useLatestMain,
             prLabel: prSearch || pullSha, scheduling, workItems, runGroupIds, runGroups,
           }}
-          step={rhaiisSinglePage ? 2 : step - 1}
-          singlePage={rhaiisSinglePage}
-          onBack={() => navigateSubmitStage('forge', step - 1)}
+          step={projectSinglePage ? 2 : step - 1}
+          singlePage={projectSinglePage}
+          onBack={() => projectSinglePage ? navigateSubmitStage('', 1) : navigateSubmitStage('forge', step - 1)}
           onNext={() => navigateSubmitStage('forge', step + 1)}
           onSubmitted={onSubmitted}
           onMatrixConstraintsChange={setMatrixClusterConstraints}
@@ -1489,9 +1485,9 @@ function SubmitForm({ onSubmitted }: { onSubmitted?: (name: string) => void }) {
         />
       )}
 
-      {rhaiisSinglePage && step === 2 && !dynamicSchema && (
+      {projectSinglePage && step === 2 && !dynamicSchema && (
         <div className="rounded-lg border border-gray-200 bg-white p-4 text-sm text-gray-500">
-          {isFetchingUiSchema ? 'Loading the RHAIIS submit form…' : 'The RHAIIS submit form could not be loaded. Refresh the project form configuration and try again.'}
+          {isFetchingUiSchema ? `Loading the ${isLlmD ? 'llm-d' : 'RHAIIS'} submit form…` : 'The RHAIIS submit form could not be loaded. Refresh the project form configuration and try again.'}
         </div>
       )}
 

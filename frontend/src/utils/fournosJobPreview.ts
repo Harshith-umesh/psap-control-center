@@ -53,6 +53,8 @@ interface SharedInput {
   pullRequest?: PullRequestSelection | null
   args: string[]
   configOverrides: Record<string, unknown>
+  namespace?: string | null
+  ttl?: string | null
   gpuType?: string
   gpuCount?: number
   /** Cron expression, UTC — mutually exclusive with scheduledStartTime. */
@@ -102,6 +104,7 @@ export function buildSingleJobPreview(input: SharedInput): Record<string, unknow
     },
   }
   if (input.priority.trim()) spec.priority = input.priority.trim()
+  if (input.ttl) spec.ttl = input.ttl
   if (input.gpuType?.trim()) {
     spec.hardware = { gpuType: input.gpuType.trim(), gpuCount: input.gpuCount || 1 }
   }
@@ -116,7 +119,7 @@ export function buildSingleJobPreview(input: SharedInput): Record<string, unknow
       // The real name is only generated at submit time; shown here
       // illustratively with a preview timestamp.
       name: sanitizeJobName(`forge-${input.project}`),
-      namespace: NAMESPACE,
+      namespace: input.namespace || NAMESPACE,
     },
     spec,
   }

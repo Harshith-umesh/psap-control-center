@@ -1,0 +1,222 @@
+schema_version: 1
+project: llm_d
+title: llm-d
+typed_overrides: true
+modes:
+  - id: experiment
+    default: true
+    sections:
+      - id: experiment
+        label: Experiment
+        fields:
+          - key: llm_d_run_kind
+            label: Run type
+            type: select
+            default: benchmark
+            required: true
+            options:
+              - {value: benchmark, label: Benchmark}
+              - {value: smoke, label: Smoke}
+              - {value: release, label: Release regression}
+          - key: smoke_preset
+            label: Smoke preset
+            type: select
+            placeholder: Forge defaults
+            visible_if: {field: llm_d_run_kind, equals: smoke}
+            options_ref:
+              path: presets.d/presets.yaml
+              preset_pool: true
+              key_prefix: smoke
+              exclude_keys: [smoke-base]
+          - key: release_recipe
+            label: Release recipe
+            type: select
+            required: true
+            visible_if: {field: llm_d_run_kind, equals: release}
+            options_ref:
+              path: presets.d/cpt.yaml
+              preset_pool: true
+              key_prefix: cpt-release-testing-
+              exclude_keys: [cpt-release-testing-rhoai]
+          - key: model
+            label: Model preset
+            type: select
+            placeholder: Forge or recipe default
+            visible_if: {field: llm_d_run_kind, equals: benchmark}
+            options_ref: {path: presets.d/models.yaml, preset_pool: true}
+          - key: llm_d_model_id
+            label: Hugging Face model ID
+            type: text
+            maps_to: runtime.model_name
+            placeholder: organization/model
+            help: Use a model preset or enter a model ID. Forge checks the model cache on the target cluster.
+            visible_if: {field: llm_d_run_kind, equals: benchmark}
+          - key: workloads
+            label: Workloads
+            type: multiselect
+            maps_to: runtime.benchmark_key
+            help: Leave empty to use the preset or Forge defaults. Forge runs the selected workloads in one job.
+            visible_if: {field: llm_d_run_kind, one_of: [benchmark, release]}
+            options_ref:
+              path: config.d/workloads.yaml
+              key_path: benchmarks
+              exclude_keys: [default]
+
+      - id: deployment
+        label: Deployment
+        fields:
+          - key: llm_d_topology
+            label: Topology
+            type: select
+            default: inherit
+            required: true
+            options:
+              - {value: inherit, label: Forge or recipe default}
+              - {value: profiles, label: Named deployment profiles}
+              - {value: simple, label: Simple}
+              - {value: pd, label: Prefill/Decode}
+            visible_if: {field: llm_d_run_kind, one_of: [benchmark, release]}
+          - key: deployment_profiles
+            label: Deployment profiles
+            type: multiselect
+            required: true
+            maps_to: runtime.deployment_profile
+            visible_if: {field: llm_d_topology, equals: profiles}
+            options_ref: {path: config.d/deployments.yaml, key_path: profiles}
+          - key: llm_d_replicas
+            label: Replicas
+            type: number
+            default: 1
+            min: 1
+            required: true
+            visible_if: {field: llm_d_topology, equals: simple}
+          - key: llm_d_tp
+            label: Tensor parallelism
+            type: number
+            default: 1
+            min: 1
+            required: true
+            visible_if: {field: llm_d_topology, equals: simple}
+          - key: llm_d_prefill_replicas
+            label: Prefill replicas
+            type: number
+            default: 1
+            min: 1
+            required: true
+            visible_if: {field: llm_d_topology, equals: pd}
+          - key: llm_d_prefill_tp
+            label: Prefill tensor parallelism
+            type: number
+            default: 1
+            min: 1
+            required: true
+            visible_if: {field: llm_d_topology, equals: pd}
+          - key: llm_d_decode_replicas
+            label: Decode replicas
+            type: number
+            default: 1
+            min: 1
+            required: true
+            visible_if: {field: llm_d_topology, equals: pd}
+          - key: llm_d_decode_tp
+            label: Decode tensor parallelism
+            type: number
+            default: 1
+            min: 1
+            required: true
+            visible_if: {field: llm_d_topology, equals: pd}
+          - key: llm_d_epp
+            label: EPP scheduler
+            type: select
+            placeholder: Topology default
+            visible_if: {field: llm_d_topology, one_of: [simple, pd]}
+            options:
+              - {value: rhoai, label: Installed RHOAI default}
+              - {value: approximate-prefix-cache.yaml, label: Approximate prefix cache}
+              - {value: precise-prefix-cache.yaml, label: Precise prefix cache}
+              - {value: file, label: Custom file from Forge}
+          - key: llm_d_epp_file
+            label: EPP config filename
+            type: text
+            required: true
+            placeholder: custom-epp.yaml
+            help: Commit the file under the llm-d scheduler config directory and select that Forge revision.
+            visible_if: {field: llm_d_epp, equals: file}
+
+      - id: environment
+        label: Environment
+        fields:
+          - key: llm_d_rhoai
+            label: RHOAI release
+            type: select
+            placeholder: Use installed RHOAI
+            help: Release presets install RHOAI during a pipeline with a prepare phase.
+            options_ref: {path: presets.d/rhoai-rc.yaml, preset_pool: true}
+
+      - id: reporting
+        label: Release reporting
+        fields:
+          - key: product_version
+            label: Product version label
+            type: text
+            maps_to: cpt.kpi.labels.product_version
+            visible_if: {field: llm_d_run_kind, equals: release}
+          - key: mlflow_workspace
+            label: MLflow workspace
+            type: text
+            maps_to: caliper.export.backend.mlflow.config.workspace
+            visible_if: {field: llm_d_run_kind, equals: release}
+          - key: mlflow_experiment
+            label: MLflow experiment
+            type: text
+            maps_to: caliper.export.backend.mlflow.config.experiment
+            visible_if: {field: llm_d_run_kind, equals: release}
+          - key: mlflow_run
+            label: MLflow run name
+            type: text
+            maps_to: caliper.export.backend.mlflow.config.run_name
+            visible_if: {field: llm_d_run_kind, equals: release}
+
+      - id: advanced
+        label: Advanced settings
+        collapsed: true
+        fields:
+          - key: additional_presets
+            label: Additional presets
+            type: multiselect
+            ordered: true
+            help: Additional presets are applied after the recipe, model, and RHOAI choices, in the order shown.
+            options_ref: {dir: presets.d, preset_pool: true, label_field: __title}
+          - key: runtime_namespace
+            label: Target namespace
+            type: text
+            maps_to: runtime.namespace
+            placeholder: Forge or cluster default
+          - key: epp_image
+            label: EPP image
+            type: text
+            maps_to: deployments.defaults.router_image
+            placeholder: Use RHOAI default
+          - key: vllm_image
+            label: vLLM image
+            type: text
+            maps_to: deployments.defaults.serving_image
+            placeholder: Use RHOAI default
+          - key: llm_d_rhoai_channel
+            label: RHOAI operator channel
+            type: text
+            maps_to: platform.operators.rhods-operator.channel
+          - key: llm_d_rhoai_catalog
+            label: RHOAI catalog image
+            type: text
+            maps_to: platform.rhoai.custom_catalog.image
+          - key: llm_d_benchconf_ref
+            label: BenchConf version
+            type: text
+            maps_to: benchconf.custom_version.version
+            placeholder: Branch, tag, or commit
+          - key: llm_d_yaml
+            label: Forge config overrides
+            type: textarea
+            placeholder: 'benchconf.custom_version.enabled: true'
+            help: Enter a YAML mapping of Forge config keys. These overrides take precedence over the fields above.

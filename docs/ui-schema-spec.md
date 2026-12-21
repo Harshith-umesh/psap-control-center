@@ -67,6 +67,8 @@ modes:
     ...
 ```
 
+Set `typed_overrides: true` at the top level to retain numbers, booleans, and lists in FournosJob config overrides.
+
 Most projects only need one `mode`. A `mode` with `kind: matrix` signals an
 advanced, multi-job pipeline flow (RHAIIS's CPT pipeline) that the generic
 renderer treats specially — see "Matrix / CPT mode" below.
@@ -89,6 +91,8 @@ sections:
         placeholder: main
 ```
 
+Set `collapsed: true` on a section to show its fields in a disclosure.
+
 Field properties:
 
 | Property      | Meaning                                                                 |
@@ -97,6 +101,7 @@ Field properties:
 | `label`       | Display label.                                                          |
 | `type`        | `text \| textarea \| number \| boolean \| select \| multiselect \| radio \| hidden` |
 | `required`    | Client-side validation hint.                                            |
+| `ordered`     | For multiselects, display the current order and allow reordering.        |
 | `default`     | Default value.                                                          |
 | `help`        | Optional helper text under the field.                                   |
 | `placeholder` | Optional input placeholder.                                             |
@@ -131,6 +136,11 @@ options_ref:
   join_key: tests.rhaiis.model_key   # see "enrichment" below
   preset_pool: false        # set true when pointing at genuine presets.d files (see below)
 ```
+
+For a nested catalog in a single `path`, set `key_path` to its dotted path,
+such as `benchmarks` in the llm-d workload config. When building choices,
+`key_prefix` keeps only keys with that prefix and `exclude_keys` drops the
+listed keys.
 
 **`preset_pool`** matters because Forge itself (`core.library.config.Project.load_presets`)
 interprets a `presets.d` file two different ways depending on a marker key:

@@ -10,11 +10,17 @@ from __future__ import annotations
 from typing import Any, Callable
 
 from app.schemas.ui_schema import ProjectUiSchema
-from app.services import rhaiis_submission, rhaiis_ui_schema
+from app.services import llm_d_ui_schema, rhaiis_submission, rhaiis_ui_schema
 
 _SCHEMA_AUGMENTERS: dict[str, Callable[[ProjectUiSchema], None]] = {
     "rhaiis": rhaiis_ui_schema.augment_schema,
 }
+
+
+def prepare_schema(project: str, schema: ProjectUiSchema) -> ProjectUiSchema:
+    if project == "llm_d":
+        return llm_d_ui_schema.upgrade_legacy_schema(schema)
+    return schema
 
 
 def augment_schema(project: str, schema: ProjectUiSchema) -> None:

@@ -64,6 +64,9 @@ class UiOptionsRef(BaseModel):
     """
 
     path: Optional[str] = None
+    key_path: Optional[str] = None
+    key_prefix: Optional[str] = None
+    exclude_keys: List[str] = Field(default_factory=list)
     dir: Optional[str] = None
     label_field: Optional[str] = None
     value_field: Optional[str] = None
@@ -124,6 +127,7 @@ class UiField(BaseModel):
     label: str = ""
     type: str = "text"
     required: bool = False
+    ordered: bool = False
     default: Optional[Any] = None
     help: str = ""
     placeholder: str = ""
@@ -139,6 +143,7 @@ class UiField(BaseModel):
 class UiSection(BaseModel):
     id: str
     label: str = ""
+    collapsed: bool = False
     fields: List[UiField] = Field(default_factory=list)
 
 
@@ -236,6 +241,7 @@ class UiMode(BaseModel):
 
 class ProjectUiSchema(BaseModel):
     schema_version: int = 1
+    typed_overrides: bool = False
     project: str = ""
     title: str = ""
     description: str = ""
@@ -246,4 +252,6 @@ class ProjectUiSchema(BaseModel):
 class ProjectUiSchemaResponse(BaseModel):
     found: bool
     project: str
+    namespace: Optional[str] = None
+    ttl: Optional[str] = None
     ui_schema: Optional[ProjectUiSchema] = None

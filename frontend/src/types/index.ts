@@ -1087,6 +1087,7 @@ export interface UiOptionRestriction {
 }
 
 export interface UiField {
+  ordered?: boolean
   key: string
   label: string
   type: 'text' | 'textarea' | 'number' | 'boolean' | 'select' | 'multiselect' | 'radio' | 'hidden'
@@ -1103,6 +1104,7 @@ export interface UiField {
 }
 
 export interface UiSection {
+  collapsed?: boolean
   id: string
   label: string
   fields: UiField[]
@@ -1157,6 +1159,7 @@ export interface UiMode {
 }
 
 export interface ProjectUiSchema {
+  typed_overrides?: boolean
   schema_version: number
   project: string
   title: string
@@ -1166,6 +1169,8 @@ export interface ProjectUiSchema {
 }
 
 export interface ProjectUiSchemaResponse {
+  namespace?: string | null
+  ttl?: string | null
   found: boolean
   project: string
   ui_schema: ProjectUiSchema | null

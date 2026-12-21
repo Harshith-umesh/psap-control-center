@@ -3134,7 +3134,11 @@ async def project_ui_schema_api(project_name: str):
     """
     schema = await project_ui_schema.get_schema(project_name)
     return ProjectUiSchemaResponse(
-        found=schema is not None, project=project_name, ui_schema=schema
+        found=schema is not None,
+        project=project_name,
+        namespace=settings.FOURNOS_NAMESPACE,
+        ttl=settings.FOURNOS_DEFAULT_JOB_TTL,
+        ui_schema=schema,
     )
 
 
