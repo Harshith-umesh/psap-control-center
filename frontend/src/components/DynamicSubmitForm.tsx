@@ -9,6 +9,7 @@ import { getProjectSubmitAdapter, type ProjectSubmitBasics } from './rhaiis/rhai
 import { normalizeClusterName } from '../utils/cptClusterOptions'
 import { useSubmitJob, useSubmitMatrix } from '../hooks/useFournos'
 import { buildMatrixJobPreviews, buildSingleJobPreview, mergeMatrixConfigOverrides, toYamlPreview } from '../utils/fournosJobPreview'
+import { getForgeProjectUiSettings } from '../projects/forge'
 import { getMatrixWorkloadOptions } from '../utils/matrixWorkloads'
 import { llmDExperimentOverrides, llmDVisibleValues } from '../utils/llmDSubmission'
 import type { JobScheduling, ProjectUiSchema, PullRequestSelection, RunGroupReference, SubmitMatrixResponse, UiField, UiMode, UiOption, UiPipeline, UiQuickPreset, UiVisibleIf, WorkItemReference } from '../types'
@@ -548,7 +549,8 @@ export default function DynamicSubmitForm({
 
   if (!singlePage && step !== 2 && step !== 3) return null
 
-  const buildSourceValid = !projectAdapter?.requiresBuildSource || basics.useLatestMain || !!basics.pullSha.trim()
+  const { requiresBuildSource, buildSourceLabel } = getForgeProjectUiSettings(project)
+  const buildSourceValid = !requiresBuildSource || basics.useLatestMain || !!basics.pullSha.trim()
   const requiredFieldsValid = activeFields
     .filter((field) => field.required && isFieldVisible(field, formValues))
     .every((field) => {
@@ -958,7 +960,11 @@ export default function DynamicSubmitForm({
               )}
               <YamlPreview yaml={buildYamlPreview()} title="FournosJob YAML Preview" defaultOpen={llmDExperiment} />
               {llmDConfig?.error && <p role="alert" className="text-sm text-red-700">{llmDConfig.error}</p>}
-              {!canSubmit && (
+              {!buildSourceValid ? (
+                <a href="#forge-build-source" className="text-sm font-medium text-orange-700 underline">
+                  Select a build source before submitting.
+                </a>
+              ) : !canSubmit && (
                 <p className="text-xs text-orange-600">Complete the required fields above before submitting.</p>
               )}
               <div className="flex flex-wrap items-center justify-between gap-3 border-t border-gray-200 pt-4">
@@ -1034,11 +1040,11 @@ export default function DynamicSubmitForm({
                 {basics.owner && <ReviewRow label="Requested by" value={basics.owner} />}
                 <ReviewRow label="Priority" value={basics.priority || 'Cluster default (no priority class)'} />
                 {basics.exclusive && <ReviewRow label="Exclusive" value="Yes" />}
-                {projectAdapter?.requiresBuildSource && basics.useLatestMain && (
-                  <ReviewRow label={projectAdapter.buildSourceLabel} value="Latest main (un-pinned)" />
+                {basics.useLatestMain && (
+                  <ReviewRow label={buildSourceLabel} value="Latest main (un-pinned)" />
                 )}
                 {basics.pullSha && (
-                  <ReviewRow label={projectAdapter?.buildSourceLabel || 'Pull Request'} value={basics.prLabel} mono={!basics.prLabel || basics.prLabel === basics.pullSha} />
+                  <ReviewRow label={buildSourceLabel} value={basics.prLabel} mono={!basics.prLabel || basics.prLabel === basics.pullSha} />
                 )}
                 {basics.workItems.map((item) => (
                   <ReviewRow key={`${item.provider}-${item.key || item.url}`} label="Work item" value={item.key || item.url} />

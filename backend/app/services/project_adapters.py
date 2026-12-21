@@ -40,10 +40,10 @@ def resolve_build_source(
     has_pin = bool(revision) or has_pull_request
     if use_latest_main and has_pin:
         raise HTTPException(400, "Choose either a pinned build source or latest main, not both.")
-    if not use_latest_main and not has_pin and project == "rhaiis":
+    if not use_latest_main and not has_pin:
         raise HTTPException(
             400,
-            "RHAIIS build source is required: choose a PR, commit SHA, release tag, or latest main.",
+            "A build source is required. Choose a pull request, commit SHA, release tag, or latest main.",
         )
     return "main" if use_latest_main else revision
 

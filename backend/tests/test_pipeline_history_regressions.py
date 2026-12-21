@@ -888,13 +888,15 @@ def test_pr_provenance_schema_migrations_and_indexes_are_registered():
         "source_repository, source_pr_number"
     )
 @pytest.mark.asyncio
-async def test_llm_d_optional_build_source_maps_to_fournos_env():
+async def test_llm_d_requires_a_build_source_and_maps_it_to_fournos_env():
     from app.api import fournos as fournos_api
     from app.schemas.fournos import PullRequestSelection, SubmitJobRequest
     from fastapi import HTTPException
 
+    with pytest.raises(HTTPException, match="build source is required"):
+        fournos_api._resolve_build_source(SubmitJobRequest(project="llm_d", cluster="janus"))
+
     for options, expected in (
-        ({}, {}),
         ({"pull_sha": " v0.24.0 "}, {"PULL_PULL_SHA": "v0.24.0"}),
         ({"use_latest_main": True}, {"PULL_PULL_SHA": "main"}),
     ):
@@ -1350,6 +1352,7 @@ def test_llm_d_submission_checks_the_selected_hearth_gpu_reservation(
     monkeypatch.setattr(fournos_api.k8s, "create_fournos_job", create)
     req = SubmitJobRequest(
         project="llm_d", cluster="janus", args=["cluster_janus"], gpu_type=gpu_type,
+        use_latest_main=True,
         gpu_count=gpu_count, verify_hearth_target=bool(gpu_type),
     )
     user = {"username": "test", "role": "user"}

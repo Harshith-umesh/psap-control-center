@@ -66,6 +66,9 @@ it.each([
   fireEvent.click(await screen.findByRole('button', { name: new RegExp(`^${cluster}\\s`) }))
   const type = screen.getByRole('combobox', { name: 'GPU type' })
   const next = screen.getByRole('button', { name: schema ? 'Submit Job' : 'Next: Project Details' })
+  expect(next).toBeDisabled()
+  fireEvent.click(screen.getByRole('radio', { name: 'Use latest main' }))
+  expect(next).toBeEnabled()
   if (gpuType) {
     if (cluster === 'b200') expect(type).toHaveTextContent('NVIDIA-A100 (a100)')
     fireEvent.change(type, { target: { value: gpuType } })
@@ -239,7 +242,7 @@ it.each([
   </QueryClientProvider>)
   const project = screen.getByRole<HTMLOptionElement>('option', { name: 'rhaiis' }).parentElement!
   fireEvent.change(project, { target: { value: 'rhaiis' } })
-  fireEvent.click(await screen.findByRole('checkbox', { name: 'Use latest main' }))
+  fireEvent.click(await screen.findByRole('radio', { name: 'Use latest main' }))
   const cluster = screen.getByPlaceholderText('Search or type a cluster name...')
   fireEvent.focus(cluster)
   expect(screen.queryByRole('button', { name: /psap-mgmt/ })).not.toBeInTheDocument()
@@ -314,7 +317,7 @@ it.each([
   fireEvent.change(pipeline.parentElement!, { target: { value: pipelineKey } })
   fireEvent.focus(screen.getByPlaceholderText('Search or type a cluster name...'))
   fireEvent.click(await screen.findByRole('button', { name: /^mi355x\s/ }))
-  fireEvent.click(screen.getByRole('checkbox', { name: 'Use latest main' }))
+  fireEvent.click(screen.getByRole('radio', { name: 'Use latest main' }))
 
   const submitButton = screen.getByRole('button', { name: 'Submit CPT Pipeline' })
   expect(submitButton).toBeEnabled()
@@ -334,6 +337,11 @@ it.each([
 it('keeps llm-d release presets, workload order, and typed overrides identical in the preview and submit request', async () => {
   const client = submitClient()
   client.setQueryData(['forge-projects'], [{ name: 'llm_d', cluster: 'janus' }])
+  client.setQueryData(['github-prs'], [{
+    number: 42, title: 'P/D profile', author: 'contributor', branch: 'pd-profile',
+    repository: 'openshift-psap/forge', url: 'https://github.com/openshift-psap/forge/pull/42',
+    head_sha: 'a'.repeat(40),
+  }])
   client.setQueryData(['github-releases'], [{ tag_name: 'v0.24.0', name: 'Forge v0.24.0' }])
   client.setQueryData(['hearthClusters'], { available: true, clusters: [{ name: 'janus' }] })
   client.setQueryData(['project-ui-schema', 'llm_d'], {
@@ -375,16 +383,29 @@ it('keeps llm-d release presets, workload order, and typed overrides identical i
 
   const project = screen.getByRole<HTMLOptionElement>('option', { name: 'llm-d' }).parentElement!
   fireEvent.change(project, { target: { value: 'llm_d' } })
-  const buildRef = screen.getByLabelText('Commit SHA or Release Tag')
-  expect(buildRef).not.toBeRequired()
-  expect(screen.getByText(/Leave blank to use the Forge image/)).toBeVisible()
-  fireEvent.change(screen.getByLabelText('Published Forge releases'), { target: { value: 'v0.24.0' } })
+  expect(screen.getByText(/Choose a pull request, a pinned commit or release, or latest main/)).toBeVisible()
+  expect(screen.queryByLabelText('Search Forge pull requests')).toBeNull()
+  expect(screen.queryByRole('textbox', { name: 'Forge revision' })).toBeNull()
+
+  fireEvent.click(screen.getByRole('radio', { name: 'Pull request' }))
+  fireEvent.change(screen.getByLabelText('Search Forge pull requests'), { target: { value: '42' } })
+  fireEvent.click(screen.getByRole('button', { name: /#42.*P\/D profile/ }))
+  expect(load(screen.getByText(/apiVersion: fournos.dev/).textContent || ''))
+    .toHaveProperty(['spec', 'env', 'PULL_NUMBER'], '42')
+
+  fireEvent.click(screen.getByRole('radio', { name: 'Commit SHA or release tag' }))
+  expect(screen.queryByLabelText('Search Forge pull requests')).toBeNull()
+  const buildRef = screen.getByRole('textbox', { name: 'Forge revision' })
+  fireEvent.change(buildRef, { target: { value: 'b'.repeat(40) } })
+  expect(load(screen.getByText(/apiVersion: fournos.dev/).textContent || ''))
+    .toHaveProperty(['spec', 'env'], { PULL_PULL_SHA: 'b'.repeat(40) })
+
+  fireEvent.change(screen.getByLabelText('Or pick a published Forge release'), { target: { value: 'v0.24.0' } })
   expect(buildRef).toHaveValue('v0.24.0')
   expect(load(screen.getByText(/apiVersion: fournos.dev/).textContent || ''))
     .toHaveProperty(['spec', 'env', 'PULL_PULL_SHA'], 'v0.24.0')
-  fireEvent.click(screen.getByRole('checkbox', { name: 'Use latest main' }))
-  expect(buildRef).toBeDisabled()
-  expect(buildRef).toHaveValue('')
+  fireEvent.click(screen.getByRole('radio', { name: 'Use latest main' }))
+  expect(screen.queryByRole('textbox', { name: 'Forge revision' })).toBeNull()
   fireEvent.change(screen.getByLabelText('Release recipe', { exact: false }), {
     target: { value: 'cpt-release-testing-gemma-4-26b-fp8' },
   })

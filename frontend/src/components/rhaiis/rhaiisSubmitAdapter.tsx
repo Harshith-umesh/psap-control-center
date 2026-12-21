@@ -47,8 +47,6 @@ interface RenderContext {
 }
 
 export interface ProjectSubmitAdapter {
-  requiresBuildSource: boolean
-  buildSourceLabel: string
   preserveOverrideTypes?: boolean
   getInitialValues(mode: UiMode): Record<string, unknown>
   getDerivedState(
@@ -232,8 +230,6 @@ function renderProfile5RunNote(benchmarkDescription: string): ReactNode {
 
 const rhaiisSubmitAdapter: ProjectSubmitAdapter = {
   preserveOverrideTypes: true,
-  requiresBuildSource: true,
-  buildSourceLabel: 'Build source',
 
   getInitialValues(mode) {
     const initial: Record<string, unknown> = {}
