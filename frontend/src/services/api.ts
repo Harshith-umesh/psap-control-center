@@ -828,6 +828,13 @@ export const fournosApi = {
     return data
   },
 
+  getLlmDDeploymentCatalog: async (revision: string, signal: AbortSignal) => {
+    const { data } = await api.get<import('../utils/llmDFormState').LlmDCatalog>(
+      '/fournos/projects/llm_d/deployment-catalog', { params: { revision }, signal },
+    )
+    return data
+  },
+
   refreshProjectUiSchema: async (name: string) => {
     const { data } = await api.post(`/fournos/projects/${name}/ui-schema/refresh`)
     return data

@@ -347,7 +347,7 @@ it('keeps llm-d release presets, workload order, and typed overrides identical i
   client.setQueryData(['project-ui-schema', 'llm_d'], {
     found: true, namespace: 'psap-automation', ttl: '12h',
     ui_schema: {
-      project: 'llm_d', typed_overrides: true, modes: [{
+      project: 'llm_d', typed_overrides: true, defaults: { llm_d_experiment_form: true }, modes: [{
         id: 'experiment', kind: 'form', quick_presets: [], pipelines: [],
         sections: [{ id: 'experiment', fields: [
           { key: 'llm_d_run_kind', label: 'Run type', type: 'select', default: 'release', options: [

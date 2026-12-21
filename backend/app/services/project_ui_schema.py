@@ -123,6 +123,24 @@ def _iter_ref_entries(
                         yield key, val
 
 
+def _effective_preset(
+    key: str, presets: Dict[str, dict], seen: frozenset[str] = frozenset()
+) -> dict:
+    if key in seen:
+        logger.warning("Cyclic preset inheritance detected at %s", key)
+        return {}
+    merged: dict = {}
+    for field, value in presets.get(key, {}).items():
+        if field == "extends":
+            parents = [value] if isinstance(value, str) else value
+            if isinstance(parents, list):
+                for parent in parents:
+                    merged.update(_effective_preset(str(parent), presets, seen | {key}))
+        else:
+            merged[field] = value
+    return merged
+
+
 # ---------------------------------------------------------------------------
 # Mode-level preset partitioning (RHAIIS-style categorization, generalized)
 # ---------------------------------------------------------------------------
@@ -159,33 +177,13 @@ def _resolve_mode_presets(
         )
         return
 
-    # Keep the pool available while resolving `extends`. Forge applies parent
-    # presets before the child, so the UI should expose inherited field values
+    # Keep the pool available while resolving `extends`. The UI should expose inherited field values
     # too (for example, `sglang-ci-quick` inherits the SGLang engine).
     preset_entries = {
         key: overrides
         for key, overrides in entries
         if isinstance(key, str) and isinstance(overrides, dict)
     }
-
-    def inherited_overrides(key: str, overrides: dict, seen: frozenset[str] = frozenset()) -> dict:
-        if key in seen:
-            logger.warning("Cyclic preset inheritance detected at %s", key)
-            return {}
-        merged: dict = {}
-        parents = overrides.get("extends", [])
-        if isinstance(parents, str):
-            parents = [parents]
-        if isinstance(parents, list):
-            for parent in parents:
-                parent_key = str(parent)
-                parent_overrides = preset_entries.get(parent_key)
-                if isinstance(parent_overrides, dict):
-                    merged.update(
-                        inherited_overrides(parent_key, parent_overrides, seen | {key})
-                    )
-        merged.update({k: v for k, v in overrides.items() if k != "extends"})
-        return merged
 
     # Pass 1: single-dimension presets become options; remember, per field,
     # which preset key produced each raw override value (needed to translate
@@ -217,7 +215,7 @@ def _resolve_mode_presets(
 
         if len(matched) >= 2 or single_field_compound:
             compound_candidates.append(
-                (key, overrides, matched, inherited_overrides(key, overrides))
+                (key, overrides, matched, _effective_preset(key, preset_entries))
             )
         elif len(matched) == 1 and matched[0].type in _OPTION_FIELD_TYPES:
             field = matched[0]
@@ -438,7 +436,9 @@ def _build_options_from_ref(project: str, ref: UiOptionsRef) -> List[UiOption]:
     """
     options: List[UiOption] = []
     seen = set(ref.exclude_keys)
-    for key, val in _iter_ref_entries(project, ref):
+    entries = list(_iter_ref_entries(project, ref))
+    preset_pool = {key: val for key, val in entries if isinstance(val, dict)}
+    for key, val in entries:
         if key in seen or (ref.key_prefix and not key.startswith(ref.key_prefix)):
             continue
         seen.add(key)
@@ -451,6 +451,8 @@ def _build_options_from_ref(project: str, ref: UiOptionsRef) -> List[UiOption]:
             if ref.label_field and ref.label_field in val:
                 label = val[ref.label_field]
             overrides = {k: v for k, v in val.items() if k != "extends"}
+            if ref.preset_pool and ref.resolve_preset_inheritance:
+                overrides = _effective_preset(key, preset_pool)
         options.append(UiOption(value=str(value), label=str(label), overrides=overrides))
     return options
 

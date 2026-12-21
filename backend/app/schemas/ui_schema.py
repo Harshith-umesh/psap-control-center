@@ -79,6 +79,8 @@ class UiOptionsRef(BaseModel):
     # for plain catalog files like `config.d/models.yaml`, where every
     # top-level key is simply its own entry.
     preset_pool: bool = False
+    # Include inherited settings in the options' display metadata for a preset directory.
+    resolve_preset_inheritance: bool = False
 
 
 class UiVisibleIf(BaseModel):

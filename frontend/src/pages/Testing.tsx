@@ -1463,7 +1463,9 @@ function SubmitForm({ onSubmitted }: { onSubmitted?: (name: string) => void }) {
 
       {projectSinglePage && step === 2 && !dynamicSchema && (
         <div className="rounded-lg border border-gray-200 bg-white p-4 text-sm text-gray-500">
-          {isFetchingUiSchema ? `Loading the ${isLlmD ? 'llm-d' : 'RHAIIS'} submit form…` : 'The RHAIIS submit form could not be loaded. Refresh the project form configuration and try again.'}
+          {isFetchingUiSchema
+            ? `Loading the ${isLlmD ? 'llm-d' : 'RHAIIS'} submit form…`
+            : `The ${isLlmD ? 'llm-d' : 'RHAIIS'} submit form could not be loaded. Refresh from Forge to try again.`}
         </div>
       )}
 

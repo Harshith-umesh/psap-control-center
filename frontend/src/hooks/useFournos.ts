@@ -1,4 +1,5 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import { useEffect, useState } from 'react'
 import toast from 'react-hot-toast'
 import { fournosApi } from '../services/api'
 import { getPreferenceAccount, getViewerCacheKey } from '../stores/authStore'
@@ -299,6 +300,30 @@ export function useProjectUiSchema(name: string | undefined) {
     staleTime: 5 * 60 * 1000,
     retry: false,
   })
+}
+
+export function useLlmDDeploymentCatalog(revision: string) {
+  const [settledRevision, setSettledRevision] = useState('')
+  useEffect(() => {
+    const timer = setTimeout(() => setSettledRevision(revision), 350)
+    return () => clearTimeout(timer)
+  }, [revision])
+
+  const hasRevision = /^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,127}$/.test(revision)
+  const enabled = hasRevision && settledRevision === revision
+  const query = useQuery({
+    queryKey: ['llm-d-deployment-catalog', settledRevision],
+    queryFn: ({signal}) => fournosApi.getLlmDDeploymentCatalog(settledRevision, signal),
+    enabled,
+    staleTime: 5 * 60 * 1000,
+    retry: false,
+  })
+  return {
+    catalog: enabled ? query.data : undefined,
+    checking: hasRevision && (!enabled || query.isPending || (query.isFetching && !query.data)),
+    unavailable: Boolean(revision && !hasRevision) || (enabled && query.isError),
+    retry: enabled ? () => { void query.refetch() } : undefined,
+  }
 }
 
 export function useRefreshProjectUiSchema() {

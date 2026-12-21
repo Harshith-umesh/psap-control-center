@@ -8,11 +8,12 @@ import YamlPreview from './YamlPreview'
 import LlmDEppTuning from './LlmDEppTuning'
 import { getProjectSubmitAdapter, type ProjectSubmitBasics } from './rhaiis/rhaiisSubmitAdapter'
 import { normalizeClusterName } from '../utils/cptClusterOptions'
-import { useSubmitJob, useSubmitMatrix } from '../hooks/useFournos'
+import { useLlmDDeploymentCatalog, useSubmitJob, useSubmitMatrix } from '../hooks/useFournos'
 import { buildMatrixJobPreviews, buildSingleJobPreview, mergeMatrixConfigOverrides, toYamlPreview } from '../utils/fournosJobPreview'
 import { getForgeProjectUiSettings } from '../projects/forge'
 import { getMatrixWorkloadOptions } from '../utils/matrixWorkloads'
-import { llmDExperimentOverrides, llmDVisibleValues, type EppWeights } from '../utils/llmDSubmission'
+import { CUSTOM_LLM_D_MODEL, llmDFormState, type LlmDCatalog } from '../utils/llmDFormState'
+import { llmDExperimentOverrides } from '../utils/llmDSubmission'
 import type { JobScheduling, ProjectUiSchema, PullRequestSelection, RunGroupReference, SubmitMatrixResponse, UiField, UiMode, UiOption, UiPipeline, UiQuickPreset, UiVisibleIf, WorkItemReference } from '../types'
 
 // ─── Generic, schema-driven submit form ────────────────────────────────
@@ -233,12 +234,21 @@ export default function DynamicSubmitForm({
   const [values, setValues] = useState<Record<string, unknown>>({})
   const [quickPresetKey, setQuickPresetKey] = useState('')
   const activeFields = useMemo(() => (activeMode ? fieldsOf(activeMode) : []), [activeMode])
-  const llmDExperiment = project === 'llm_d' && activeFields.some((field) => field.key === 'llm_d_run_kind')
-  const formValues = llmDExperiment ? llmDVisibleValues(values) : values
-  const llmDConfig = llmDExperiment ? llmDExperimentOverrides(formValues, basics.pipeline) : null
+  const llmDExperiment = project === 'llm_d' && schema.defaults?.llm_d_experiment_form === true
+  const llmDCatalog = llmDExperiment ? schema.defaults?.llm_d_catalog as LlmDCatalog | undefined : undefined
+  const llmDRevision = !llmDCatalog ? '' : basics.useLatestMain
+    ? (llmDCatalog.ref && llmDCatalog.ref !== 'main' ? 'main' : '')
+    : (basics.pullRequest?.requested_sha || basics.pullSha).trim()
+  const llmDBuild = useLlmDDeploymentCatalog(llmDRevision)
+  const buildCatalog = llmDBuild.catalog ?? llmDCatalog
+  const llmDState = useMemo(
+    () => llmDExperiment ? llmDFormState(values, basics.pipeline, activeFields, buildCatalog) : null,
+    [llmDExperiment, values, basics.pipeline, activeFields, buildCatalog],
+  )
+  const formValues = llmDState?.values ?? values
+  const llmDConfig = llmDState ? llmDExperimentOverrides(formValues, basics.pipeline, llmDState) : null
+  const llmDError = llmDState?.error || llmDConfig?.error
   const modelField = activeFields.find((field) => field.key === 'model')
-  const modelPeak = modelField?.options.find((option) => option.value === values.model)
-    ?.overrides['runtime.router.peak_prefill_throughput']
   const workloadField = activeFields.find((field) => field.key === 'workload')
   const engineField = activeFields.find((field) => field.key === 'engine')
   const autoEngineVersionRef = useRef('')
@@ -330,12 +340,32 @@ export default function DynamicSubmitForm({
     onRhaiisCptModeChange?.(isRhaiisCpt)
   }, [isRhaiisCpt, onRhaiisCptModeChange])
 
+  useEffect(() => {
+    if (!llmDState || llmDBuild.checking || llmDBuild.unavailable) return
+    const updates: Record<string, unknown> = {}
+    for (const key of ['llm_d_epp', 'llm_d_epp_file']) {
+      if (values[key] && !formValues[key]) updates[key] = ''
+    }
+    for (const key of ['deployment_profiles', 'additional_presets']) {
+      const current = values[key]
+      const allowed = formValues[key]
+      if (Array.isArray(current) && Array.isArray(allowed) && current.length !== allowed.length) {
+        updates[key] = allowed
+      }
+    }
+    if (Object.keys(updates).length) setValues((previous) => ({ ...previous, ...updates }))
+  }, [llmDState, values, formValues, llmDBuild.checking, llmDBuild.unavailable])
+
   const setFieldValue = (key: string, value: unknown) => {
     setValues((prev) => ({ ...prev, [key]: value }))
   }
 
   const handleFieldChange = (field: UiField, value: unknown) => {
-    setFieldValue(field.key, value)
+    if (llmDExperiment && ['model', 'llm_d_model_id', 'llm_d_run_kind', 'release_recipe', 'additional_presets'].includes(field.key)) {
+      setValues((previous) => ({ ...previous, [field.key]: value, llm_d_epp_peak: '' }))
+    } else {
+      setFieldValue(field.key, value)
+    }
     if (projectAdapter) {
       const result = projectAdapter.handleFieldChange({
         field,
@@ -425,6 +455,7 @@ export default function DynamicSubmitForm({
       if (projectAdapter?.skipField(field)) continue
       // Topology controls configure a Forge template instead of appending preset arguments.
       if (llmDExperiment && ['llm_d_run_kind', 'llm_d_topology', 'llm_d_epp'].includes(field.key)) continue
+      if (llmDExperiment && field.key === 'model' && value === CUSTOM_LLM_D_MODEL) continue
 
       if (field.maps_to) {
         if (value === undefined || value === '' || value === null) continue
@@ -557,13 +588,14 @@ export default function DynamicSubmitForm({
   const requiredFieldsValid = activeFields
     .filter((field) => field.required && isFieldVisible(field, formValues))
     .every((field) => {
-      const value = values[field.key]
+      const value = formValues[field.key]
       return field.type === 'multiselect'
         ? Array.isArray(value) && value.length > 0
         : value !== undefined && value !== null && value !== ''
     })
   const projectFieldsValid = projectAdapter?.validate(activeMode, values, derived) ?? true
-  const formValid = requiredFieldsValid && projectFieldsValid && gpuReservationValid && !llmDConfig?.error
+  const formValid = requiredFieldsValid && projectFieldsValid && gpuReservationValid && !llmDError &&
+    !llmDBuild.checking && !llmDBuild.unavailable
   const canSubmit = isMatrix
     ? !submitMatrix.isPending && !!basics.cluster.trim() && !!basics.owner.trim() && buildSourceValid && formValid && !!selectedPipeline && matrixJobCount > 0 && matrixWorkloadExecutionCount > 0 && (!(selectedPipeline.clusters?.length) || selectedPipelineClusterSupported) && (!isRhaiisCpt || matrixClusterValid !== false)
     : !submitJob.isPending && !!basics.cluster.trim() && !!basics.owner.trim() && buildSourceValid && formValid
@@ -870,6 +902,12 @@ export default function DynamicSubmitForm({
             </div>
           )}
 
+          {llmDState && basics.pipeline === 'nightly' && (
+            <p className="text-sm text-gray-600">Forge picks the RHOAI nightly catalog and runs its simulator smoke test.</p>
+          )}
+          {llmDState && basics.pipeline === 'forge-replot' && (
+            <p className="text-sm text-gray-600">Replot processes artifacts from an existing run.</p>
+          )}
           {activeMode.sections.map((section) => {
             if (llmDExperiment && !section.fields.some((field) => isFieldVisible(field, formValues))) return null
             const title = projectAdapter?.sectionLabel(section) || section.label
@@ -882,10 +920,12 @@ export default function DynamicSubmitForm({
                     disabled: false,
                   }
                   if (field.type === 'hidden' || presentation.hidden || !isFieldVisible(field, formValues)) return null
-                  const options = visibleOptions(field, values)
+                  const options = llmDState?.fieldOptions[field.key] ?? visibleOptions(field, values)
                   const fieldOptions = !isMatrix && projectAdapter?.orderFieldOptions
                     ? projectAdapter.orderFieldOptions(field, options)
                     : options
+                  const installedDefault = llmDState && field.key === 'llm_d_epp' &&
+                    ['intelligentrouting', 'pd'].includes(String(formValues.llm_d_topology))
                   return (
                     <div key={field.key} className={clsx(field.type === 'textarea' ? 'sm:col-span-2' : '', field.key === 'model' || field.key === 'workload' ? 'sm:col-span-2' : '')}>
                       <label
@@ -899,8 +939,8 @@ export default function DynamicSubmitForm({
                       </label>
                       <FieldControl
                         id={`${fieldId}-${field.key}`}
-                        field={field}
-                        value={values[field.key]}
+                        field={installedDefault ? { ...field, placeholder: 'Installed RHOAI default' } : field}
+                        value={formValues[field.key]}
                         onChange={(v) => handleFieldChange(field, v)}
                         options={fieldOptions}
                         disabled={presentation.disabled}
@@ -913,13 +953,29 @@ export default function DynamicSubmitForm({
                         }
                       />
                       {field.help && <p className="mt-1 text-xs text-gray-400">{field.help}</p>}
-                      {llmDExperiment && field.key === 'llm_d_epp' && (
+                      {llmDState?.modelName && (field.key === 'model' || field.key === 'release_recipe') && (
+                        <p className="mt-1 text-xs text-gray-500">Forge model: {llmDState.modelName}</p>
+                      )}
+                      {llmDState && field.key === 'llm_d_topology' &&
+                        formValues.llm_d_topology === 'inherit' && llmDState.deploymentNames.length > 0 && (
+                          <p className="mt-1 text-xs text-gray-500">
+                            Forge profiles: {llmDState.deploymentNames.join(', ')}
+                          </p>
+                        )}
+                      {llmDState && (field.key === 'llm_d_epp' || (
+                        field.key === 'llm_d_topology' && llmDState.requiresPeak && !formValues.llm_d_can_configure_epp
+                      )) && (
                         <LlmDEppTuning
                           values={formValues}
-                          defaults={(schema.defaults?.llm_d_epp_weights || {}) as EppWeights}
-                          modelPeak={typeof modelPeak === 'number' ? modelPeak : undefined}
+                          defaults={llmDState.tuneWeights ? llmDState.eppWeights ?? {} : {}}
+                          topologies={llmDState.topologies}
+                          requiresPeak={llmDState.requiresPeak}
+                          modelPeak={llmDState.modelPeak}
                           onChange={setFieldValue}
                         />
+                      )}
+                      {llmDState && field.key === 'llm_d_epp' && llmDState.topologies.length > 1 && (
+                        <p className="mt-1 text-xs text-gray-500">Custom configs require profiles with the same topology.</p>
                       )}
                       {projectAdapter?.renderFieldExtras({
                         field,
@@ -970,7 +1026,16 @@ export default function DynamicSubmitForm({
                 </div>
               )}
               <YamlPreview yaml={buildYamlPreview()} title="FournosJob YAML Preview" defaultOpen={llmDExperiment} />
-              {llmDConfig?.error && <p role="alert" className="text-sm text-red-700">{llmDConfig.error}</p>}
+              {llmDBuild.checking && <p role="status" className="text-sm text-gray-600">Checking deployment options in the selected Forge build…</p>}
+              {llmDBuild.unavailable && !llmDBuild.checking && (
+                <div role="alert" className="text-sm text-red-700">
+                  Deployment options could not be loaded. Check the Forge revision.
+                  {llmDBuild.retry && (
+                    <button type="button" onClick={llmDBuild.retry} className="ml-2 font-semibold underline">Retry</button>
+                  )}
+                </div>
+              )}
+              {llmDError && <p role="alert" className="text-sm text-red-700">{llmDError}</p>}
               {!buildSourceValid ? (
                 <a href="#forge-build-source" className="text-sm font-medium text-orange-700 underline">
                   Select a build source before submitting.

@@ -16,6 +16,7 @@ modes:
             type: select
             default: benchmark
             required: true
+            visible_if: {field: llm_d_can_choose_run, equals: true}
             options:
               - {value: benchmark, label: Benchmark}
               - {value: smoke, label: Smoke}
@@ -41,24 +42,24 @@ modes:
               key_prefix: cpt-release-testing-
               exclude_keys: [cpt-release-testing-rhoai]
           - key: model
-            label: Model preset
+            label: Model
             type: select
-            placeholder: Forge or recipe default
+            placeholder: Forge default
             visible_if: {field: llm_d_run_kind, equals: benchmark}
             options_ref: {path: presets.d/models.yaml, preset_pool: true}
           - key: llm_d_model_id
             label: Hugging Face model ID
             type: text
+            required: true
             maps_to: runtime.model_name
             placeholder: organization/model
-            help: Use a model preset or enter a model ID. Forge checks the model cache on the target cluster.
-            visible_if: {field: llm_d_run_kind, equals: benchmark}
+            visible_if: {field: model, equals: __custom_model__}
           - key: workloads
             label: Workloads
             type: multiselect
             maps_to: runtime.benchmark_key
             help: Leave empty to use the preset or Forge defaults. Forge runs the selected workloads in one job.
-            visible_if: {field: llm_d_run_kind, one_of: [benchmark, release]}
+            visible_if: {field: llm_d_show_workloads, equals: true}
             options_ref:
               path: config.d/workloads.yaml
               key_path: benchmarks
@@ -73,10 +74,11 @@ modes:
             default: inherit
             required: true
             options:
-              - {value: inherit, label: Forge or recipe default}
-              - {value: profiles, label: Named deployment profiles}
-              - {value: simple, label: Simple}
+              - {value: inherit, label: Use preset or Forge defaults}
+              - {value: simple, label: Simple (no EPP)}
+              - {value: intelligentrouting, label: Single workload with EPP}
               - {value: pd, label: Prefill/Decode}
+              - {value: profiles, label: Named Forge deployment profiles}
             visible_if: {field: llm_d_run_kind, one_of: [benchmark, release]}
           - key: deployment_profiles
             label: Deployment profiles
@@ -91,14 +93,14 @@ modes:
             default: 1
             min: 1
             required: true
-            visible_if: {field: llm_d_topology, equals: simple}
+            visible_if: {field: llm_d_topology, one_of: [simple, intelligentrouting]}
           - key: llm_d_tp
             label: Tensor parallelism
             type: number
             default: 1
             min: 1
             required: true
-            visible_if: {field: llm_d_topology, equals: simple}
+            visible_if: {field: llm_d_topology, one_of: [simple, intelligentrouting]}
           - key: llm_d_prefill_replicas
             label: Prefill replicas
             type: number
@@ -130,9 +132,9 @@ modes:
           - key: llm_d_epp
             label: EPP scheduler recipe
             type: select
-            help: Forge matches the recipe to the deployment topology. Use an EPP image that supports the selected recipe.
+            help: Forge uses the recipe for the selected deployment. Choose a compatible EPP image.
             placeholder: Deployment profile default
-            visible_if: {field: llm_d_run_kind, one_of: [benchmark, release]}
+            visible_if: {field: llm_d_can_configure_epp, equals: true}
             options:
               - {value: rhoai, label: Installed RHOAI default}
               - {value: rhoai-3.5, label: Forge RHOAI 3.5 recipe}
@@ -143,10 +145,9 @@ modes:
               - {value: inline, label: Custom EPP YAML}
           - key: llm_d_epp_file
             label: EPP config filename
-            type: text
+            type: select
             required: true
-            placeholder: custom-epp.yaml
-            help: Commit the file under the llm-d scheduler config directory and select that Forge revision.
+            placeholder: Select a scheduler file
             visible_if: {field: llm_d_epp, equals: file}
           - key: llm_d_epp_yaml
             label: EndpointPickerConfig YAML
@@ -157,14 +158,24 @@ modes:
             visible_if: {field: llm_d_epp, equals: inline}
 
       - id: environment
-        label: Environment
+        label: RHOAI installation
         fields:
           - key: llm_d_rhoai
             label: RHOAI release
             type: select
-            placeholder: Use installed RHOAI
-            help: Release presets install RHOAI during a pipeline with a prepare phase.
+            placeholder: Forge installation defaults
+            visible_if: {field: llm_d_can_install, equals: true}
             options_ref: {path: presets.d/rhoai-rc.yaml, preset_pool: true}
+          - key: llm_d_rhoai_channel
+            label: Operator channel override
+            type: text
+            maps_to: platform.operators.rhods-operator.channel
+            visible_if: {field: llm_d_can_install, equals: true}
+          - key: llm_d_rhoai_catalog
+            label: Catalog image override
+            type: text
+            maps_to: platform.rhoai.custom_catalog.image
+            visible_if: {field: llm_d_can_install, equals: true}
 
       - id: reporting
         label: Release reporting
@@ -173,22 +184,22 @@ modes:
             label: Product version label
             type: text
             maps_to: cpt.kpi.labels.product_version
-            visible_if: {field: llm_d_run_kind, equals: release}
+            visible_if: {field: llm_d_show_reporting, equals: true}
           - key: mlflow_workspace
             label: MLflow workspace
             type: text
             maps_to: caliper.export.backend.mlflow.config.workspace
-            visible_if: {field: llm_d_run_kind, equals: release}
+            visible_if: {field: llm_d_show_reporting, equals: true}
           - key: mlflow_experiment
             label: MLflow experiment
             type: text
             maps_to: caliper.export.backend.mlflow.config.experiment
-            visible_if: {field: llm_d_run_kind, equals: release}
+            visible_if: {field: llm_d_show_reporting, equals: true}
           - key: mlflow_run
             label: MLflow run name
             type: text
             maps_to: caliper.export.backend.mlflow.config.run_name
-            visible_if: {field: llm_d_run_kind, equals: release}
+            visible_if: {field: llm_d_show_reporting, equals: true}
 
       - id: advanced
         label: Advanced settings
@@ -198,8 +209,8 @@ modes:
             label: Additional presets
             type: multiselect
             ordered: true
-            help: Additional presets are applied after the recipe, model, and RHOAI choices, in the order shown.
-            options_ref: {dir: presets.d, preset_pool: true, label_field: __title}
+            help: Applied after the selected run, model, and release presets. The deployment summary reflects these settings.
+            options_ref: {dir: presets.d, preset_pool: true, resolve_preset_inheritance: true, label_field: __title}
           - key: runtime_namespace
             label: Target namespace
             type: text
@@ -210,26 +221,21 @@ modes:
             type: text
             maps_to: deployments.defaults.router_image
             placeholder: Use RHOAI default
+            visible_if: {field: llm_d_has_epp, equals: true}
           - key: vllm_image
             label: vLLM image
             type: text
             maps_to: deployments.defaults.serving_image
             placeholder: Use RHOAI default
-          - key: llm_d_rhoai_channel
-            label: RHOAI operator channel
-            type: text
-            maps_to: platform.operators.rhods-operator.channel
-          - key: llm_d_rhoai_catalog
-            label: RHOAI catalog image
-            type: text
-            maps_to: platform.rhoai.custom_catalog.image
+            visible_if: {field: llm_d_has_serving, equals: true}
           - key: llm_d_benchconf_ref
             label: BenchConf version
             type: text
             maps_to: benchconf.custom_version.version
             placeholder: Branch, tag, or commit
+            visible_if: {field: llm_d_has_test, equals: true}
           - key: llm_d_yaml
             label: Forge config overrides
             type: textarea
             placeholder: 'benchconf.custom_version.enabled: true'
-            help: Enter a YAML mapping of Forge config keys. These overrides take precedence over the fields above.
+            help: Enter a YAML mapping for extra Forge settings. Use the form controls for the model, topology, scheduler, and RHOAI installation.

@@ -17,14 +17,31 @@ def test_legacy_llm_d_schema_exposes_typed_fields_and_forge_catalogs(monkeypatch
             "default": {"vllm_args": {}}, "multi-turn": {"benchconf": "psap-inference/multi-turn"},
             "concurrent-8k-1k": {"benchconf": "psap-inference/long"},
         }},
-        "orchestration/config.d/deployments.yaml": {"profiles": {"default-3.6GA": {}}},
+        "orchestration/config.d/deployments.yaml": {
+            "profiles": {"default-3.6GA": {
+                "topology_from_model": True, "scheduler_manifest": "manifests/deployments/default-3.6GA.yaml",
+            }},
+            "templates": {
+                "simple": {"scheduler_manifest": None},
+                "intelligentrouting": {"scheduler_manifest": {}},
+                "pd": {"scheduler_manifest": {}, "prefill": {}},
+            },
+        },
+        "orchestration/config.d/runtime.yaml": {"deployment_profile": "approximate-prefix-cache", "router": {
+            "peak_prefill_throughput": None, "profile_weights": {},
+        }},
         "orchestration/presets.d/presets.yaml": {
             "__multiple": True, "smoke": {}, "smoke-base": {}, "other": {},
         },
         "orchestration/presets.d/cpt.yaml": {
-            "__multiple": True, "cpt-release-testing-gemma-4-26b-fp8": {}, "cpt-xks": {},
+            "__multiple": True, "cpt-release-testing-gemma-4-26b-fp8": {
+                "extends": ["gemma-4-26b-fp8"], "runtime.deployment_profile": "default-3.6GA",
+            }, "cpt-xks": {},
         },
-        "orchestration/presets.d/models.yaml": {"__multiple": True, "gpt-oss": {}},
+        "orchestration/presets.d/models.yaml": {
+            "__multiple": True, "gpt-oss": {},
+            "gemma-4-26b-fp8": {"runtime.model_topology": {"replicas": 8, "tensor_parallelism": 1}},
+        },
         "orchestration/presets.d/rhoai-rc.yaml": {"__multiple": True, "rhoai-3.6-rc2": {}},
     }
     for filename, profile, weight in (("default-3.5GA.yaml", "default", 2), ("default-3.5GA-pd.yaml", "prefill", 3)):
@@ -38,6 +55,9 @@ def test_legacy_llm_d_schema_exposes_typed_fields_and_forge_catalogs(monkeypatch
     monkeypatch.setattr(project_ui_schema, "list_yamls", lambda path: [
         prefix + name for name in files if name.startswith(path.removeprefix(prefix) + "/")
     ])
+    monkeypatch.setattr(
+        "app.services.llm_d_ui_schema.list_yamls", lambda path, **_: project_ui_schema.list_yamls(path)
+    )
     schema = project_ui_schema.fetch_schema("llm_d", strict=True)
     assert schema.typed_overrides
     fields = {field.key: field for section in schema.modes[0].sections for field in section.fields}
@@ -47,7 +67,14 @@ def test_legacy_llm_d_schema_exposes_typed_fields_and_forge_catalogs(monkeypatch
     assert [opt.value for opt in fields["workloads"].options] == ["multi-turn", "concurrent-8k-1k"]
     assert fields["workloads"].maps_to == "runtime.benchmark_key"
     assert fields["additional_presets"].ordered
-    assert schema.defaults["llm_d_epp_weights"] == {
+    gemma = next(opt for opt in fields["additional_presets"].options if opt.value == "cpt-release-testing-gemma-4-26b-fp8")
+    assert gemma.overrides["runtime.model_topology"] == {"replicas": 8, "tensor_parallelism": 1}
+    assert schema.defaults["llm_d_catalog"]["templates"]["simple"]["scheduler"] is False
+    assert schema.defaults["llm_d_catalog"]["templates"]["pd"]["kind"] == "pd"
+    assert schema.defaults["llm_d_catalog"]["profiles"]["default-3.6GA"] == {
+        "kind": "single", "scheduler": True, "schedulerFile": "default-3.6GA.yaml", "needsModelSizing": True,
+    }
+    assert schema.defaults["llm_d_catalog"]["eppWeights"] == {
         "single": {"default": {"queue-scorer": 2}},
         "pd": {"prefill": {"queue-scorer": 3}},
     }

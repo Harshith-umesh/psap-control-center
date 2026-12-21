@@ -99,17 +99,17 @@ def ensure_snapshot() -> RepositorySnapshot:
         return _snapshot
 
 
-def _raw_url(snapshot: RepositorySnapshot, path: str) -> str:
+def _raw_url(ref: str, path: str) -> str:
     return "https://raw.githubusercontent.com/{}/{}/{}".format(
         settings.FORGE_GITHUB_REPO,
-        snapshot.commit_sha,
+        urllib.parse.quote(ref, safe=""),
         urllib.parse.quote(path.strip("/"), safe="/"),
     )
 
 
 def _raise_not_found(snapshot: RepositorySnapshot, path: str) -> None:
     raise urllib.error.HTTPError(
-        _raw_url(snapshot, path), 404, "Not Found", hdrs=None, fp=None
+        _raw_url(snapshot.commit_sha, path), 404, "Not Found", hdrs=None, fp=None
     )
 
 
@@ -120,14 +120,17 @@ def fetch_yaml(path: str) -> dict:
     if snapshot.entries.get(normalized) != "blob":
         _raise_not_found(snapshot, normalized)
 
-    raw_req = urllib.request.Request(
-        _raw_url(snapshot, normalized), headers={"User-Agent": "psap-control-center"}
-    )
+    return fetch_yaml_at_ref(normalized, snapshot.commit_sha)
+
+
+def fetch_yaml_at_ref(path: str, ref: str) -> dict:
+    """Read one known YAML path at a pinned Forge revision."""
+    raw_req = urllib.request.Request(_raw_url(ref, path), headers={"User-Agent": "psap-control-center"})
     with urllib.request.urlopen(raw_req, timeout=15) as resp:
         return yaml.safe_load(resp.read()) or {}
 
 
-def list_yamls(directory: str) -> list:
+def list_yamls(directory: str, *, extensions: tuple[str, ...] = (".yaml",)) -> list:
     """List direct ``.yaml`` children of a Forge repo directory."""
     snapshot = ensure_snapshot()
     normalized = directory.strip("/")
@@ -140,7 +143,19 @@ def list_yamls(directory: str) -> list:
         if entry_type == "blob"
         and path.startswith(prefix)
         and "/" not in path[len(prefix):]
-        and path.endswith(".yaml")
+        and path.endswith(extensions)
+    )
+
+
+def list_yamls_at_ref(directory: str, ref: str) -> list[str]:
+    path = urllib.parse.quote(directory.strip("/"), safe="/")
+    query = urllib.parse.urlencode({"ref": ref})
+    entries = _api_json(f"contents/{path}?{query}")
+    if not isinstance(entries, list):
+        raise RuntimeError(f"GitHub returned an invalid directory listing for {directory}")
+    return sorted(
+        str(entry["path"]) for entry in entries
+        if entry.get("type") == "file" and str(entry.get("name", "")).endswith((".yaml", ".yml"))
     )
 
 

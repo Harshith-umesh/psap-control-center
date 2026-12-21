@@ -1,36 +1,40 @@
-import { llmDEppTopologies, type EppWeights } from '../utils/llmDSubmission'
+import type { EppTopology, EppWeights } from '../utils/llmDFormState'
 
 export default function LlmDEppTuning({
   values,
   defaults,
+  topologies,
+  requiresPeak,
   modelPeak,
   onChange,
 }: {
   values: Record<string, unknown>
   defaults: EppWeights
+  topologies: EppTopology[]
+  requiresPeak: boolean
   modelPeak?: number
   onChange: (key: string, value: unknown) => void
 }) {
-  if (values.llm_d_epp === 'rhoai-3.6') {
+  if (requiresPeak) {
     return (
       <label className="mt-3 block text-sm text-gray-700">
-        Peak prefill throughput (tokens/sec)
+        Peak prefill throughput (tokens/sec){modelPeak === undefined && <span className="ml-0.5 text-red-500">*</span>}
         <input
           type="number" step="any" min="0" className="input mt-1"
           value={(values.llm_d_epp_peak as number | '') ?? ''}
-          placeholder={modelPeak === undefined ? 'Use Forge model preset' : String(modelPeak)}
+          placeholder={modelPeak === undefined ? undefined : String(modelPeak)}
           onChange={(event) => onChange('llm_d_epp_peak', event.target.value === '' ? '' : event.target.valueAsNumber)}
         />
         <span className="mt-1 block text-xs text-gray-500">
-          Leave blank to use the model calibration. Enter a value when the model has no calibration preset.
+          {modelPeak === undefined ? 'This model has no Forge calibration preset.' : 'Leave blank to use the model calibration.'}
         </span>
       </label>
     )
   }
   if (values.llm_d_epp !== 'rhoai-3.5') return null
 
-  const topologies = llmDEppTopologies(values).filter((kind) => Object.keys(defaults[kind] || {}).length > 0)
-  if (topologies.length === 0) return null
+  const tunableTopologies = topologies.filter((kind) => Object.keys(defaults[kind] || {}).length > 0)
+  if (tunableTopologies.length === 0) return null
   const weights = (values.llm_d_epp_weights || {}) as EppWeights
 
   return (
@@ -38,9 +42,9 @@ export default function LlmDEppTuning({
       <summary className="cursor-pointer text-sm font-medium text-gray-700">Tune scorer weights</summary>
       <p className="mt-2 text-xs text-gray-500">
         Leave a field blank to keep the recipe weight.
-        {topologies.length > 1 && ' Forge applies the weights for the topology it resolves.'}
+        {tunableTopologies.length > 1 && ' Forge applies the weights to the matching deployment.'}
       </p>
-      {topologies.map((kind) => (
+      {tunableTopologies.map((kind) => (
         <div key={kind} className="mt-3 space-y-2">
           <h4 className="text-sm font-semibold text-gray-700">{kind === 'pd' ? 'Prefill/Decode' : 'Single deployment'}</h4>
           {Object.entries(defaults[kind] || {}).map(([profile, scorers]) => (

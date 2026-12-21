@@ -11,6 +11,7 @@ import logging
 import re
 import threading
 import time
+import urllib.error
 import urllib.request
 from collections import OrderedDict, deque
 from datetime import date, datetime, timezone
@@ -91,7 +92,7 @@ from app.services import fournos_k8s_client as k8s
 from app.services.hearth_service import get_hearth_service
 from app.services import cpt_run_versions, pipeline_definitions
 from app.services import project_adapters
-from app.services import project_ui_schema, recurring_schedule
+from app.services import llm_d_ui_schema, project_ui_schema, recurring_schedule
 from app.services.source_provenance import clear_changed_build_snapshot, extract_source_request_fields
 from app.services.failure_details import (
     first_actionable_failure,
@@ -3151,6 +3152,20 @@ async def project_ui_schema_refresh(project_name: str, _=Depends(require_auth)):
         )
     schema = await project_ui_schema.get_schema(project_name)
     return {"status": "ok", "found": schema is not None}
+
+
+@router.get("/projects/llm_d/deployment-catalog")
+async def llm_d_deployment_catalog(
+    revision: str = Query(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,127}$"),
+) -> dict:
+    try:
+        return await asyncio.to_thread(llm_d_ui_schema.deployment_catalog_at_revision, revision)
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            raise HTTPException(404, "This Forge revision does not contain the llm-d deployment configuration.") from exc
+        raise HTTPException(502, "Could not read the Forge revision's llm-d deployment configuration.") from exc
+    except urllib.error.URLError as exc:
+        raise HTTPException(502, "Could not read the Forge revision's llm-d deployment configuration.") from exc
 
 
 @router.get("/pipelines")
