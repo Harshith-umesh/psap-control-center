@@ -5,13 +5,14 @@ import { Link } from 'react-router-dom'
 import { createPortal } from 'react-dom'
 import ReviewRow, { ReviewSection } from './ReviewRow'
 import YamlPreview from './YamlPreview'
+import LlmDEppTuning from './LlmDEppTuning'
 import { getProjectSubmitAdapter, type ProjectSubmitBasics } from './rhaiis/rhaiisSubmitAdapter'
 import { normalizeClusterName } from '../utils/cptClusterOptions'
 import { useSubmitJob, useSubmitMatrix } from '../hooks/useFournos'
 import { buildMatrixJobPreviews, buildSingleJobPreview, mergeMatrixConfigOverrides, toYamlPreview } from '../utils/fournosJobPreview'
 import { getForgeProjectUiSettings } from '../projects/forge'
 import { getMatrixWorkloadOptions } from '../utils/matrixWorkloads'
-import { llmDExperimentOverrides, llmDVisibleValues } from '../utils/llmDSubmission'
+import { llmDExperimentOverrides, llmDVisibleValues, type EppWeights } from '../utils/llmDSubmission'
 import type { JobScheduling, ProjectUiSchema, PullRequestSelection, RunGroupReference, SubmitMatrixResponse, UiField, UiMode, UiOption, UiPipeline, UiQuickPreset, UiVisibleIf, WorkItemReference } from '../types'
 
 // ─── Generic, schema-driven submit form ────────────────────────────────
@@ -236,6 +237,8 @@ export default function DynamicSubmitForm({
   const formValues = llmDExperiment ? llmDVisibleValues(values) : values
   const llmDConfig = llmDExperiment ? llmDExperimentOverrides(formValues, basics.pipeline) : null
   const modelField = activeFields.find((field) => field.key === 'model')
+  const modelPeak = modelField?.options.find((option) => option.value === values.model)
+    ?.overrides['runtime.router.peak_prefill_throughput']
   const workloadField = activeFields.find((field) => field.key === 'workload')
   const engineField = activeFields.find((field) => field.key === 'engine')
   const autoEngineVersionRef = useRef('')
@@ -910,6 +913,14 @@ export default function DynamicSubmitForm({
                         }
                       />
                       {field.help && <p className="mt-1 text-xs text-gray-400">{field.help}</p>}
+                      {llmDExperiment && field.key === 'llm_d_epp' && (
+                        <LlmDEppTuning
+                          values={formValues}
+                          defaults={(schema.defaults?.llm_d_epp_weights || {}) as EppWeights}
+                          modelPeak={typeof modelPeak === 'number' ? modelPeak : undefined}
+                          onChange={setFieldValue}
+                        />
+                      )}
                       {projectAdapter?.renderFieldExtras({
                         field,
                         values,

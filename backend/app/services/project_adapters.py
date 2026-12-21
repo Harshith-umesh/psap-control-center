@@ -16,6 +16,7 @@ from app.services import llm_d_ui_schema, rhaiis_submission, rhaiis_ui_schema
 
 _SCHEMA_AUGMENTERS: dict[str, Callable[[ProjectUiSchema], None]] = {
     "rhaiis": rhaiis_ui_schema.augment_schema,
+    "llm_d": llm_d_ui_schema.add_epp_recipe_metadata,
 }
 
 

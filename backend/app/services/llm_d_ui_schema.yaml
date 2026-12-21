@@ -2,6 +2,8 @@ schema_version: 1
 project: llm_d
 title: llm-d
 typed_overrides: true
+defaults:
+  llm_d_experiment_form: true
 modes:
   - id: experiment
     default: true
@@ -126,15 +128,19 @@ modes:
             required: true
             visible_if: {field: llm_d_topology, equals: pd}
           - key: llm_d_epp
-            label: EPP scheduler
+            label: EPP scheduler recipe
             type: select
-            placeholder: Topology default
-            visible_if: {field: llm_d_topology, one_of: [simple, pd]}
+            help: Forge matches the recipe to the deployment topology. Use an EPP image that supports the selected recipe.
+            placeholder: Deployment profile default
+            visible_if: {field: llm_d_run_kind, one_of: [benchmark, release]}
             options:
               - {value: rhoai, label: Installed RHOAI default}
+              - {value: rhoai-3.5, label: Forge RHOAI 3.5 recipe}
+              - {value: rhoai-3.6, label: Forge RHOAI 3.6 recipe}
               - {value: approximate-prefix-cache.yaml, label: Approximate prefix cache}
               - {value: precise-prefix-cache.yaml, label: Precise prefix cache}
               - {value: file, label: Custom file from Forge}
+              - {value: inline, label: Custom EPP YAML}
           - key: llm_d_epp_file
             label: EPP config filename
             type: text
@@ -142,6 +148,13 @@ modes:
             placeholder: custom-epp.yaml
             help: Commit the file under the llm-d scheduler config directory and select that Forge revision.
             visible_if: {field: llm_d_epp, equals: file}
+          - key: llm_d_epp_yaml
+            label: EndpointPickerConfig YAML
+            type: textarea
+            required: true
+            placeholder: 'kind: EndpointPickerConfig'
+            help: Enter a complete scheduler config. The router reads it with the selected EPP image. Keep credentials out of the YAML because jobs retain this config.
+            visible_if: {field: llm_d_epp, equals: inline}
 
       - id: environment
         label: Environment

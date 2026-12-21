@@ -7,8 +7,76 @@ export function llmDVisibleValues(values: Record<string, unknown>): Record<strin
   return {
     ...values,
     llm_d_topology: topology,
-    llm_d_epp: topology === 'simple' || topology === 'pd' ? values.llm_d_epp : '',
+    llm_d_epp: values.llm_d_run_kind === 'smoke' ? '' : values.llm_d_epp,
   }
+}
+
+type EppTopology = 'single' | 'pd'
+export type EppWeights = Partial<Record<EppTopology, Record<string, Record<string, number>>>>
+
+export function llmDEppTopologies(values: Record<string, unknown>): EppTopology[] {
+  if (values.llm_d_topology === 'simple') return ['single']
+  if (values.llm_d_topology === 'pd') return ['pd']
+  return ['single', 'pd']
+}
+
+function llmDEppOverrides(values: Record<string, unknown>) {
+  const overrides: Record<string, unknown> = {}
+  const { llm_d_topology: topology, llm_d_epp: epp } = values
+  if (!epp) return { overrides, error: '' }
+
+  const template = topology === 'pd' ? 'pd' : topology === 'simple' ? 'intelligentrouting' : ''
+  if (epp === 'inline') {
+    const raw = String(values.llm_d_epp_yaml || '').trim()
+    if (!raw) return { overrides, error: 'Enter an EndpointPickerConfig YAML document.' }
+    try {
+      const document = load(raw, { schema: JSON_SCHEMA }) as { kind?: string; apiVersion?: string } | undefined
+      if (document?.kind !== 'EndpointPickerConfig' || typeof document.apiVersion !== 'string' || !document.apiVersion.trim()) {
+        return { overrides, error: 'Enter an EndpointPickerConfig YAML document with an apiVersion.' }
+      }
+    } catch {
+      return { overrides, error: 'The EndpointPickerConfig contains invalid YAML.' }
+    }
+    overrides['runtime.router.config_yaml'] = raw
+  } else if (epp === 'rhoai') {
+    if (!template) overrides['runtime.router.recipe'] = 'installed'
+  } else if (epp === 'rhoai-3.5' || epp === 'rhoai-3.6') {
+    if (template) {
+      const suffix = topology === 'pd' ? '-pd' : ''
+      overrides[`deployments.templates.${template}.scheduler_manifest`] = `default-${epp.slice(6)}GA${suffix}.yaml`
+    } else {
+      overrides['runtime.router.recipe'] = epp
+    }
+  } else {
+    const filename = epp === 'file' ? String(values.llm_d_epp_file || '').trim() : String(epp)
+    if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]*\.ya?ml$/.test(filename)) {
+      return { overrides, error: 'Enter the EPP config filename from Forge, such as custom-epp.yaml.' }
+    }
+    const key = template ? `deployments.templates.${template}.scheduler_manifest` : 'runtime.router.config_file'
+    overrides[key] = filename
+  }
+
+  if (epp === 'rhoai-3.6' && values.llm_d_epp_peak !== undefined && values.llm_d_epp_peak !== '') {
+    const value = values.llm_d_epp_peak
+    if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
+      return { overrides, error: 'Enter a positive peak prefill throughput.' }
+    }
+    overrides['runtime.router.peak_prefill_throughput'] = value
+  }
+  if (epp === 'rhoai-3.5') {
+    const weights = values.llm_d_epp_weights as EppWeights | undefined
+    const active = Object.fromEntries(llmDEppTopologies(values).flatMap((kind) => {
+      const profiles = Object.entries(weights?.[kind] || {}).filter(([, plugins]) => Object.keys(plugins).length)
+      return profiles.length ? [[kind, Object.fromEntries(profiles)]] : []
+    }))
+    const configured = Object.values(active).flatMap((profiles) => Object.values(profiles).flatMap(Object.values))
+    if (configured.some((weight) => !Number.isFinite(weight) || weight < 0)) {
+      return { overrides, error: 'Enter finite, non-negative EPP scorer weights.' }
+    }
+    if (configured.length > 0) overrides['runtime.router.profile_weights'] = active
+  }
+
+  return { overrides, error: '' }
 }
 
 export function llmDExperimentOverrides(values: Record<string, unknown>, pipeline: string) {
@@ -32,15 +100,11 @@ export function llmDExperimentOverrides(values: Record<string, unknown>, pipelin
     overrides['runtime.deployment_profile'] = topology === 'pd'
       ? `pd-d.x${first}-p.tp${second}-d.tp${third}-p.x${fourth}`
       : `${template}-tp${first}-x${second}`
-
-    if (epp && epp !== 'rhoai') {
-      const filename = epp === 'file' ? String(values.llm_d_epp_file || '').trim() : String(epp)
-      if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]*\.ya?ml$/.test(filename)) {
-        return { overrides, error: 'Enter the EPP config filename from Forge, such as custom-epp.yaml.' }
-      }
-      overrides[`deployments.templates.${template}.scheduler_manifest`] = filename
-    }
   }
+
+  const scheduler = llmDEppOverrides(values)
+  if (scheduler.error) return scheduler
+  Object.assign(overrides, scheduler.overrides)
 
   const catalogImage = String(values.llm_d_rhoai_catalog || '').trim()
   if ((values.llm_d_rhoai || catalogImage || values.llm_d_rhoai_channel) && !PREPARE_PIPELINES.has(pipeline)) {

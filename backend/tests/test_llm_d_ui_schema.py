@@ -27,6 +27,13 @@ def test_legacy_llm_d_schema_exposes_typed_fields_and_forge_catalogs(monkeypatch
         "orchestration/presets.d/models.yaml": {"__multiple": True, "gpt-oss": {}},
         "orchestration/presets.d/rhoai-rc.yaml": {"__multiple": True, "rhoai-3.6-rc2": {}},
     }
+    for filename, profile, weight in (("default-3.5GA.yaml", "default", 2), ("default-3.5GA-pd.yaml", "prefill", 3)):
+        files[f"orchestration/manifests/scheduler_config/{filename}"] = {"schedulingProfiles": [{
+            "name": profile, "plugins": [
+                {"pluginRef": "queue-scorer", "weight": weight}, {"pluginRef": "max-score-picker"},
+            ],
+        }]}
+    monkeypatch.setattr("app.services.llm_d_ui_schema.fetch_yaml", lambda path: files[path.removeprefix(prefix)])
     monkeypatch.setattr(project_ui_schema, "fetch_yaml", lambda path: files[path.removeprefix(prefix)])
     monkeypatch.setattr(project_ui_schema, "list_yamls", lambda path: [
         prefix + name for name in files if name.startswith(path.removeprefix(prefix) + "/")
@@ -40,6 +47,10 @@ def test_legacy_llm_d_schema_exposes_typed_fields_and_forge_catalogs(monkeypatch
     assert [opt.value for opt in fields["workloads"].options] == ["multi-turn", "concurrent-8k-1k"]
     assert fields["workloads"].maps_to == "runtime.benchmark_key"
     assert fields["additional_presets"].ordered
+    assert schema.defaults["llm_d_epp_weights"] == {
+        "single": {"default": {"queue-scorer": 2}},
+        "pd": {"prefill": {"queue-scorer": 3}},
+    }
 
 
 def test_llm_d_uses_new_forge_schema_when_published(monkeypatch):
