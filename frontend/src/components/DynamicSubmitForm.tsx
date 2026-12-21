@@ -228,12 +228,6 @@ export default function DynamicSubmitForm({
   const modelField = activeFields.find((field) => field.key === 'model')
   const workloadField = activeFields.find((field) => field.key === 'workload')
   const engineField = activeFields.find((field) => field.key === 'engine')
-  const derived = projectAdapter?.getDerivedState(basics, activeFields, values) || {
-    gpuType: project === 'llm_d' ? llmDReservation?.gpu_type || '' : basics.clusterGpuType || '',
-    selectedModelTp: 1,
-    tpSize: 1,
-    gpuCount: llmDReservation?.gpu_count ?? 1,
-  }
   const autoEngineVersionRef = useRef('')
 
   // Matrix-mode-only selection state
@@ -252,6 +246,14 @@ export default function DynamicSubmitForm({
     [project, selectedPipeline]
   )
   const isRhaiisCpt = project.trim().toLowerCase() === 'rhaiis' && isMatrix && activeMode?.id === 'cpt'
+  const derived = projectAdapter?.getDerivedState(
+    basics, activeFields, values, isRhaiisCpt ? selectedPipeline?.gpu_type : undefined,
+  ) || {
+    gpuType: project === 'llm_d' ? llmDReservation?.gpu_type || '' : basics.clusterGpuType || '',
+    selectedModelTp: 1,
+    tpSize: 1,
+    gpuCount: llmDReservation?.gpu_count ?? 1,
+  }
   const matrixRows = useMemo(() => {
     if (!selectedPipeline) return []
     return selectedPipeline.models.map((model) => {

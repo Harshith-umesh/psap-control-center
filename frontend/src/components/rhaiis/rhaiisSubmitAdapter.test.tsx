@@ -18,7 +18,7 @@ describe('RHAIIS submission adapter', () => {
 
   it.each(['amd', 'mi355x'])('honors the discovered GPU short name %s', (shortName) => {
     const derived = adapter.getDerivedState(
-      { cluster: 'mi355x', clusterGpuType: 'AMD Instinct MI355X', clusterGpuShortName: shortName },
+      { cluster: 'mi355x', clusterGpuType: 'AMD Instinct MI355X', clusterGpuShortNames: [shortName] },
       [],
       {},
     )
