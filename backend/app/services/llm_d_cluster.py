@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 
 from kubernetes import client
 from kubernetes.client.rest import ApiException
-from urllib3.exceptions import HTTPError
+from urllib3.exceptions import HTTPError, MaxRetryError, SSLError
 
 from app.schemas.fournos import InstalledRhoaiResponse
 from app.services.target_cluster import TargetClusterError, connect_target_cluster
@@ -19,7 +19,7 @@ def get_installed_rhoai(
 ) -> InstalledRhoaiResponse:
     checked_at = datetime.now(timezone.utc)
     try:
-        with connect_target_cluster(cluster, secret_reader) as target_client:
+        with connect_target_cluster(cluster, secret_reader, require_verified_tls=True) as target_client:
             collection = client.CustomObjectsApi(target_client).list_namespaced_custom_object(
                 group="operators.coreos.com",
                 version="v1alpha1",
@@ -38,9 +38,15 @@ def get_installed_rhoai(
             else "Could not read installed operators on the target cluster."
         )
         return InstalledRhoaiResponse(state="unavailable", message=message, checked_at=checked_at)
-    except HTTPError:
+    except HTTPError as exc:
+        cause = exc.reason if isinstance(exc, MaxRetryError) else exc
+        message = (
+            "Could not verify the workload API certificate."
+            if isinstance(cause, SSLError)
+            else "Could not reach the target cluster."
+        )
         return InstalledRhoaiResponse(
-            state="unavailable", message="Could not reach the target cluster.", checked_at=checked_at
+            state="unavailable", message=message, checked_at=checked_at
         )
 
     candidates = [

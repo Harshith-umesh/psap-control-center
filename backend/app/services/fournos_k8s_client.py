@@ -15,6 +15,7 @@ from collections.abc import Generator
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from typing import Optional
+from urllib.parse import urlsplit
 
 from kubernetes import client, watch
 from kubernetes.client.rest import ApiException
@@ -107,8 +108,32 @@ def get_secret(name: str, namespace: str) -> Optional[dict]:
     _ensure_loaded()
     if _core_api is None:
         raise RuntimeError("Kubernetes client not available")
+    return _read_secret(_core_api, name, namespace)
+
+
+def get_verified_secret(name: str, namespace: str) -> Optional[dict]:
+    """Read a management-cluster Secret over verified HTTPS."""
+    if not settings.HEARTH_ENABLED:
+        raise RuntimeError("Kubernetes client not available")
+
+    kube_path = settings.HEARTH_KUBECONFIG_PATH or _saved_hearth_kubeconfig()
     try:
-        secret = _core_api.read_namespaced_secret(name=name, namespace=namespace)
+        configuration = management_configuration(kube_path)
+        if urlsplit(configuration.host).scheme != "https":
+            raise ValueError("Kubernetes API URL must use HTTPS")
+    except Exception as exc:
+        raise RuntimeError("Verified management-cluster connection is not configured") from exc
+
+    configuration.verify_ssl = True
+    with client.ApiClient(configuration=configuration) as api:
+        return _read_secret(
+            client.CoreV1Api(api), name, namespace, _request_timeout=settings.FOURNOS_K8S_TIMEOUT
+        )
+
+
+def _read_secret(core_api: client.CoreV1Api, name: str, namespace: str, **kwargs) -> Optional[dict]:
+    try:
+        secret = core_api.read_namespaced_secret(name=name, namespace=namespace, **kwargs)
         return secret.to_dict()
     except ApiException as exc:
         if exc.status == 404:

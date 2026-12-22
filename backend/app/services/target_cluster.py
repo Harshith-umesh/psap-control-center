@@ -7,6 +7,7 @@ import logging
 import re
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from urllib.parse import urlsplit
 
 import yaml
 from kubernetes import client, config as k8s_config
@@ -51,7 +52,10 @@ def decode_kubeconfig(secret: dict | None) -> dict:
 
 @contextmanager
 def connect_target_cluster(
-    cluster: str, secret_reader: Callable[[str, str], dict | None]
+    cluster: str,
+    secret_reader: Callable[[str, str], dict | None],
+    *,
+    require_verified_tls: bool = False,
 ) -> Iterator[client.ApiClient]:
     if not is_dns_label(cluster):
         raise TargetClusterError(400, "Select a valid target cluster.")
@@ -63,12 +67,17 @@ def connect_target_cluster(
 
     kubeconfig = decode_kubeconfig(secret)
     try:
+        if require_verified_tls:
+            for entry in kubeconfig.get("clusters") or []:
+                entry["cluster"].pop("insecure-skip-tls-verify", None)
         target_client = k8s_config.new_client_from_config_dict(kubeconfig)
     except Exception as exc:
         logger.warning("Could not initialize target-cluster client (%s)", type(exc).__name__)
         raise TargetClusterError(502, "Could not connect to the target cluster.") from exc
 
     try:
+        if require_verified_tls and urlsplit(target_client.configuration.host).scheme != "https":
+            raise TargetClusterError(502, "The workload API endpoint must use HTTPS.")
         yield target_client
     finally:
         try:

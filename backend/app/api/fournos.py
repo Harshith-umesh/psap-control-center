@@ -3162,7 +3162,7 @@ async def llm_d_installed_rhoai(
     _user=Depends(require_auth),
 ) -> InstalledRhoaiResponse:
     response.headers["Cache-Control"] = "private, no-store"
-    return await asyncio.to_thread(llm_d_cluster.get_installed_rhoai, cluster, k8s.get_secret)
+    return await asyncio.to_thread(llm_d_cluster.get_installed_rhoai, cluster, k8s.get_verified_secret)
 
 
 @router.get("/projects/llm_d/deployment-catalog")
