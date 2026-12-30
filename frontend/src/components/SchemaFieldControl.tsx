@@ -41,6 +41,20 @@ export function formatOverridesTooltip(overrides?: Record<string, unknown>): str
     .join('\n')
 }
 
+/**
+ * A `maps_to` may reference other fields' current values via `{fieldKey}`
+ * placeholders — e.g. RHAIIS's per-accelerator engine image override,
+ * `rhaiis.engines.{engine}.images.{accelerator}`, composes the real Forge
+ * override key from two other fields rather than a single fixed one.
+ * Fields with no placeholders resolve to themselves unchanged.
+ */
+export function resolveMapsTo(mapsTo: string, values: Record<string, unknown>): string {
+  return mapsTo.replace(/\{(\w+)\}/g, (_match, key: string) => {
+    const v = values[key]
+    return typeof v === 'string' ? v : ''
+  })
+}
+
 export function rawOptionValue(field: UiField, value: unknown): unknown {
   const option = field.options.find((item) => item.value === value)
   if (option && field.maps_to && Object.prototype.hasOwnProperty.call(option.overrides, field.maps_to)) {
@@ -78,6 +92,7 @@ export default function FieldControl({
           <label className="flex items-center gap-2 text-sm text-gray-700">
             <input
               type="checkbox"
+              id={inputId}
               checked={!!value}
               onChange={(e) => onChange(e.target.checked)}
               disabled={disabled}
@@ -92,6 +107,7 @@ export default function FieldControl({
       return (
         <input
           type="number"
+          id={inputId}
           value={value === undefined || value === null ? '' : (value as number | string)}
           min={field.min ?? undefined}
           max={field.max ?? undefined}
@@ -105,6 +121,7 @@ export default function FieldControl({
     case 'textarea':
       return (
         <textarea
+          id={inputId}
           value={(value as string) || ''}
           onChange={(e) => onChange(e.target.value)}
           disabled={disabled}
@@ -202,6 +219,7 @@ export default function FieldControl({
       return (
         <input
           type="text"
+          id={inputId}
           value={(value as string) || ''}
           onChange={(e) => onChange(e.target.value)}
           disabled={disabled}

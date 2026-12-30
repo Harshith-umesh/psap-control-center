@@ -5,7 +5,7 @@ import { Link } from 'react-router-dom'
 import { createPortal } from 'react-dom'
 import ReviewRow, { ReviewSection } from './ReviewRow'
 import YamlPreview from './YamlPreview'
-import FieldControl, { formatOverridesTooltip, isFieldVisible, rawOptionValue, visibleOptions } from './SchemaFieldControl'
+import FieldControl, { formatOverridesTooltip, isFieldVisible, rawOptionValue, resolveMapsTo, visibleOptions } from './SchemaFieldControl'
 import { getProjectSubmitAdapter, type ProjectSubmitBasics } from './rhaiis/rhaiisSubmitAdapter'
 import { normalizeClusterName } from '../utils/cptClusterOptions'
 import { useSubmitJob, useSubmitMatrix } from '../hooks/useFournos'
@@ -70,20 +70,6 @@ function defaultValueFor(field: UiField): unknown {
 
 function fieldsOf(mode: UiMode): UiField[] {
   return mode.sections.flatMap((s) => s.fields)
-}
-
-/**
- * A `maps_to` may reference other fields' current values via `{fieldKey}`
- * placeholders — e.g. RHAIIS's per-accelerator engine image override,
- * `rhaiis.engines.{engine}.images.{accelerator}`, composes the real Forge
- * override key from two other fields rather than a single fixed one.
- * Fields with no placeholders resolve to themselves unchanged.
- */
-function resolveMapsTo(mapsTo: string, values: Record<string, unknown>): string {
-  return mapsTo.replace(/\{(\w+)\}/g, (_match, key: string) => {
-    const v = values[key]
-    return typeof v === 'string' ? v : ''
-  })
 }
 
 function stringifyValue(value: unknown): string {

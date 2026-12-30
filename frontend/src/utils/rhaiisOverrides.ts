@@ -3,6 +3,31 @@ import { JSON_SCHEMA, load } from 'js-yaml'
 export const RHAIIS_WORKLOAD_KEYS = 'tests.rhaiis.workload_keys'
 const LEGACY_KEY = 'tests.rhaiis.workload_key'
 
+const VLLM_PREFIX_ON = 'rhaiis.engines.vllm.args.enable-prefix-caching'
+const VLLM_PREFIX_OFF = 'rhaiis.engines.vllm.args.no-enable-prefix-caching'
+const SGLANG_PREFIX_OFF = 'rhaiis.engines.sglang.args.disable-radix-cache'
+const TRTLLM_PREFIX_ON = 'rhaiis.engines.trtllm.trtllm_config.kv_cache_config.enable_block_reuse'
+export const RHAIIS_PREFIX_CACHE_KEYS = [VLLM_PREFIX_ON, VLLM_PREFIX_OFF, SGLANG_PREFIX_OFF, TRTLLM_PREFIX_ON]
+
+export function readPrefixCaching(overrides: Record<string, unknown>, engine: unknown): boolean {
+  if (engine === 'sglang') return overrides[SGLANG_PREFIX_OFF] !== true
+  if (engine === 'trtllm') return overrides[TRTLLM_PREFIX_ON] !== false
+  return overrides[VLLM_PREFIX_OFF] !== true && overrides[VLLM_PREFIX_ON] !== false
+}
+
+export function writePrefixCaching(overrides: Record<string, unknown>, engine: unknown, enabled: boolean): void {
+  for (const key of RHAIIS_PREFIX_CACHE_KEYS) delete overrides[key]
+  if (engine === 'sglang') overrides[SGLANG_PREFIX_OFF] = !enabled
+  else if (engine === 'trtllm') overrides[TRTLLM_PREFIX_ON] = enabled
+  else overrides[enabled ? VLLM_PREFIX_ON : VLLM_PREFIX_OFF] = true
+}
+
+export function tensorParallelOverrideKey(engine: unknown): string {
+  if (engine === 'sglang') return 'rhaiis.engines.sglang.args.tp-size'
+  if (engine === 'trtllm') return 'rhaiis.engines.trtllm.args.tp_size'
+  return 'rhaiis.engines.vllm.args.tensor-parallel-size'
+}
+
 // Keep the types of old saved drafts aligned with the submit API. Text
 // overrides (including image tags, version labels and env vars) stay text.
 const BOOLEAN_OVERRIDES = [
@@ -56,6 +81,11 @@ export function normalizeRhaiisOverrides(overrides: Record<string, unknown>): vo
     }
   }
   normalizeWorkloadOverride(overrides)
+}
+
+/** Format saved override values for the same one-line editor used on Submit. */
+export function formatForgeOverrideLines(overrides: Record<string, unknown>): string {
+  return Object.entries(overrides).map(([key, value]) => `${key}: ${JSON.stringify(value) ?? 'null'}`).join('\n')
 }
 
 function normalizeWorkloadOverride(overrides: Record<string, unknown>): void {

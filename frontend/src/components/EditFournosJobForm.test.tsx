@@ -196,3 +196,89 @@ it('uses the project preset list for a job without a form schema and retains ext
     executionEngine: { forge: { project: 'benchmark', args: ['baseline', 'additional-argument'], configOverrides: {} } },
   })))
 })
+
+it('separates saved run settings from advanced overrides and allows both to be edited', async () => {
+  const client = editClient('rhaiis')
+  client.setQueryData(['hearthClusters'], { available: true, clusters: [{ name: 'hera' }] })
+  client.setQueryData(['project-ui-schema', 'rhaiis'], { found: true, ui_schema: { modes: [{
+    id: 'single', kind: 'form', sections: [
+      { id: 'infra', label: 'Infrastructure', fields: [
+        { key: 'engine', type: 'radio', label: 'Engine', maps_to: 'rhaiis.engine',
+          options: [{ value: 'vllm', label: 'vLLM', overrides: {} }] },
+        { key: 'accelerator', type: 'radio', label: 'Accelerator', maps_to: 'rhaiis.accelerator',
+          options: [{ value: 'nvidia', label: 'NVIDIA', overrides: {} }] },
+        { key: 'engine_version', type: 'text', label: 'Engine Version',
+          maps_to: 'rhaiis.engines.{engine}.images.{accelerator}', options: [] },
+      ] },
+      { id: 'run_settings', label: 'Run Settings', fields: [
+        { key: 'warmup', type: 'boolean', label: 'Warmup', maps_to: 'tests.rhaiis.warmup', options: [] },
+        { key: 'profiler', type: 'boolean', label: 'Profiler', maps_to: 'rhaiis.profiler.enabled', options: [] },
+        { key: 'prefix_caching', type: 'boolean', label: 'Prefix Caching', options: [] },
+        { key: 'slack_member_id', type: 'text', label: 'Slack Member ID', maps_to: 'tests.rhaiis.slack_member_id', options: [] },
+        { key: 'version', type: 'text', label: 'Version Label', maps_to: 'tests.rhaiis.version', options: [] },
+        { key: 'compare_versions', type: 'boolean', label: 'Compare Versions', maps_to: 'rhaiis.compare_versions.enabled', options: [] },
+        { key: 'compare_version', type: 'text', label: 'Compare Version', maps_to: 'tests.rhaiis.compare_version',
+          visible_if: { field: 'compare_versions', equals: true }, options: [] },
+      ] },
+    ],
+  }] } })
+  const submit = vi.spyOn(fournosApi, 'editSubmitJob').mockResolvedValue({
+    status: 'ok', job_name: 'new-run', redirect: '/testing/jobs/new-run',
+  })
+  render(<QueryClientProvider client={client}>
+    <EditFournosJobForm name="source" onClose={vi.fn()} onSubmitted={vi.fn()} sourceSpec={{
+      cluster: 'hera', pipeline: 'forge-full', env: { PULL_PULL_SHA: 'abc1234' },
+      executionEngine: { forge: {
+        project: 'rhaiis', args: ['nvidia', 'vllm', 'hera', 'custom-preset'],
+        configOverrides: {
+          'tests.rhaiis.warmup': 'false', 'rhaiis.profiler.enabled': true,
+          'tests.rhaiis.slack_user': 'U0123', 'tests.rhaiis.version': 'test-v1',
+          'tests.rhaiis.compare_version': 'baseline',
+          'rhaiis.engines.vllm.args.no-enable-prefix-caching': true,
+          'rhaiis.engines.vllm.images.nvidia': 'quay.io/example/vllm:old',
+          'rhaiis.env_vars.FLAG': 'false', 'extra.delete_me': 7, 'extra.object': { a: [1, false] },
+        },
+      } },
+    }} />
+  </QueryClientProvider>)
+
+  const settings = within(screen.getByRole('group', { name: 'Run Settings' }))
+  expect(settings.getByRole('checkbox', { name: /^Warmup / })).not.toBeChecked()
+  expect(settings.getByRole('checkbox', { name: /^Profiler / })).toBeChecked()
+  expect(settings.getByRole('checkbox', { name: /^Prefix Caching / })).not.toBeChecked()
+  expect(settings.getByRole('textbox', { name: 'Version Label' })).toHaveValue('test-v1')
+  expect(settings.getByRole('textbox', { name: 'Slack Member ID' })).toHaveValue('U0123')
+  expect(settings.getByRole('textbox', { name: 'Compare Version' })).toHaveValue('baseline')
+  expect(screen.getByRole('textbox', { name: 'Engine Version' })).toHaveValue('quay.io/example/vllm:old')
+  const advanced = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Advanced Config Overrides' })
+  expect(advanced.value.split('\n')).toEqual([
+    'rhaiis.env_vars.FLAG: "false"', 'extra.delete_me: 7', 'extra.object: {"a":[1,false]}',
+  ])
+  expect(screen.getByText('Show override examples', { exact: false })).toBeInTheDocument()
+
+  fireEvent.click(settings.getByRole('checkbox', { name: /^Warmup / }))
+  fireEvent.click(settings.getByRole('checkbox', { name: /^Profiler / }))
+  fireEvent.click(settings.getByRole('checkbox', { name: /^Prefix Caching / }))
+  fireEvent.click(settings.getByRole('checkbox', { name: /^Compare Versions / }))
+  expect(settings.queryByRole('textbox', { name: 'Compare Version' })).not.toBeInTheDocument()
+  fireEvent.change(settings.getByRole('textbox', { name: 'Version Label' }), { target: { value: 'test-v2' } })
+  fireEvent.change(screen.getByRole('textbox', { name: 'Engine Version' }), { target: { value: 'quay.io/example/vllm:new' } })
+  fireEvent.change(advanced, { target: { value: advanced.value.replace('extra.delete_me: 7\n', '') + '\nextra.new: [1, 2]' } })
+
+  fireEvent.click(screen.getByRole('button', { name: /yaml preview/i }))
+  const preview = load(screen.getByText(/apiVersion: fournos.dev/).textContent || '')
+  fireEvent.click(screen.getByRole('button', { name: 'Submit as new job' }))
+  await waitFor(() => expect(submit).toHaveBeenCalledTimes(1))
+  const spec = submit.mock.calls[0][1]
+  expect(preview).toHaveProperty('spec', spec)
+  expect(spec.executionEngine).toEqual({ forge: {
+    project: 'rhaiis', args: ['nvidia', 'vllm', 'hera', 'custom-preset'],
+    configOverrides: {
+      'tests.rhaiis.warmup': true, 'rhaiis.profiler.enabled': false,
+      'tests.rhaiis.slack_user': 'U0123', 'tests.rhaiis.version': 'test-v2',
+      'rhaiis.engines.vllm.args.enable-prefix-caching': true,
+      'rhaiis.engines.vllm.images.nvidia': 'quay.io/example/vllm:new',
+      'rhaiis.env_vars.FLAG': 'false', 'extra.object': { a: [1, false] }, 'extra.new': [1, 2],
+    },
+  } })
+})

@@ -1,7 +1,7 @@
-import type { Dispatch, ReactNode, SetStateAction } from 'react'
+import { useId, type Dispatch, type ReactNode, type SetStateAction } from 'react'
 import ReviewRow, { ReviewSection } from '../ReviewRow'
 import type { UiField, UiMode, UiOption, UiPipelineModel, UiSection } from '../../types'
-import { RHAIIS_WORKLOAD_KEYS, normalizeRhaiisOverrides, parseRhaiisOverrideLines } from '../../utils/rhaiisOverrides'
+import { RHAIIS_WORKLOAD_KEYS, normalizeRhaiisOverrides, parseRhaiisOverrideLines, tensorParallelOverrideKey, writePrefixCaching } from '../../utils/rhaiisOverrides'
 
 export interface ProjectSubmitBasics {
   cluster: string
@@ -137,12 +137,7 @@ export function setTensorParallelOverride(
   tpSize: number,
 ): void {
   const engine = String(engineValue || 'vllm').trim().toLowerCase()
-  const paths: Record<string, string> = {
-    vllm: 'rhaiis.engines.vllm.args.tensor-parallel-size',
-    sglang: 'rhaiis.engines.sglang.args.tp-size',
-    trtllm: 'rhaiis.engines.trtllm.args.tp_size',
-  }
-  overrides[paths[engine] || paths.vllm] = tpSize
+  overrides[tensorParallelOverrideKey(engine)] = tpSize
 }
 
 function orderRhaiisFieldOptions(field: UiField, options: UiOption[]): UiOption[] {
@@ -360,20 +355,7 @@ const rhaiisSubmitAdapter: ProjectSubmitAdapter = {
 
     const engine = String(values.engine || '').trim()
     if (values.prefix_caching !== undefined && engine) {
-      delete overrides['rhaiis.engines.vllm.args.enable-prefix-caching']
-      delete overrides['rhaiis.engines.vllm.args.no-enable-prefix-caching']
-      delete overrides['rhaiis.engines.sglang.args.disable-radix-cache']
-      delete overrides['rhaiis.engines.trtllm.trtllm_config.kv_cache_config.enable_block_reuse']
-      const prefixCaching = values.prefix_caching === true
-      if (engine === 'sglang') {
-        overrides['rhaiis.engines.sglang.args.disable-radix-cache'] = !prefixCaching
-      } else if (engine === 'trtllm') {
-        overrides['rhaiis.engines.trtllm.trtllm_config.kv_cache_config.enable_block_reuse'] = prefixCaching
-      } else {
-        overrides[prefixCaching
-          ? 'rhaiis.engines.vllm.args.enable-prefix-caching'
-          : 'rhaiis.engines.vllm.args.no-enable-prefix-caching'] = true
-      }
+      writePrefixCaching(overrides, engine, values.prefix_caching === true)
     }
 
     Object.assign(overrides, parseRhaiisOverrideLines(String(values.advanced_overrides || '')))
@@ -576,29 +558,10 @@ const rhaiisSubmitAdapter: ProjectSubmitAdapter = {
   },
 
   renderAdditionalConfig({ values, setFieldValue }) {
-    return (
-      <div className="rounded-lg border border-gray-200 p-4">
-        <label className="block text-sm font-medium text-gray-700">Advanced Config Overrides</label>
-        <details className="mt-3">
-          <summary className="inline-flex cursor-pointer list-none items-center rounded-md border border-blue-200 bg-blue-50 px-3 py-2 text-sm font-medium text-blue-700 hover:bg-blue-100">
-            📋 Show override examples
-          </summary>
-          <pre className="mt-2 overflow-x-auto whitespace-pre rounded-md border border-blue-100 bg-blue-50/60 p-3 font-mono text-xs leading-relaxed text-gray-800">
-            {RHAIIS_OVERRIDE_EXAMPLES}
-          </pre>
-        </details>
-        <textarea
-          value={String(values.advanced_overrides || '')}
-          onChange={(e) => setFieldValue('advanced_overrides', e.target.value)}
-          rows={4}
-          className="input mt-1 font-mono"
-          placeholder="key: value (one per line)"
-        />
-        <p className="mt-1 text-xs text-gray-400">
-          Optional Forge overrides. Use one <code>key: value</code> per line; these are applied last. To set runtime environment variables, use keys such as <code>rhaiis.env_vars.VLLM_SOME_FLAG</code>.
-        </p>
-      </div>
-    )
+    return <RhaiisAdvancedOverrides
+      value={String(values.advanced_overrides || '')}
+      onChange={(value) => setFieldValue('advanced_overrides', value)}
+    />
   },
 
   renderReviewBasics(derived) {
@@ -634,6 +597,37 @@ const rhaiisSubmitAdapter: ProjectSubmitAdapter = {
       </ReviewSection>
     )
   },
+}
+
+export function RhaiisAdvancedOverrides({ value, onChange }: {
+  value: string
+  onChange: (value: string) => void
+}) {
+  const inputId = useId()
+  return (
+    <div className="rounded-lg border border-gray-200 p-4">
+      <label htmlFor={inputId} className="block text-sm font-medium text-gray-700">Advanced Config Overrides</label>
+      <details className="mt-3">
+        <summary className="inline-flex cursor-pointer list-none items-center rounded-md border border-blue-200 bg-blue-50 px-3 py-2 text-sm font-medium text-blue-700 hover:bg-blue-100">
+          📋 Show override examples
+        </summary>
+        <pre className="mt-2 overflow-x-auto whitespace-pre rounded-md border border-blue-100 bg-blue-50/60 p-3 font-mono text-xs leading-relaxed text-gray-800">
+          {RHAIIS_OVERRIDE_EXAMPLES}
+        </pre>
+      </details>
+      <textarea
+        id={inputId}
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        rows={4}
+        className="input mt-1 font-mono"
+        placeholder="key: value (one per line)"
+      />
+      <p className="mt-1 text-xs text-gray-400">
+        Optional Forge overrides. Use one <code>key: value</code> per line; these are applied last. To set runtime environment variables, use keys such as <code>rhaiis.env_vars.VLLM_SOME_FLAG</code>.
+      </p>
+    </div>
+  )
 }
 
 export function getProjectSubmitAdapter(project: string): ProjectSubmitAdapter | null {
