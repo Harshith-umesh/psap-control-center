@@ -131,7 +131,7 @@ export function canonicalFournosGpuType(value: string | undefined): string {
   return /^[a-z0-9]+$/.test(normalized) ? normalized : ''
 }
 
-function setTensorParallelOverride(
+export function setTensorParallelOverride(
   overrides: Record<string, unknown>,
   engineValue: unknown,
   tpSize: number,

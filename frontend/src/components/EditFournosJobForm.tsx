@@ -1,12 +1,14 @@
-import { useId, useState, type FormEvent } from 'react'
-import { useEditSubmitJob, usePipelines, useProjectUiSchema } from '../hooks/useFournos'
+import { useId, useRef, useState, type FormEvent } from 'react'
+import { useEditSubmitJob, useForgeProjects, useGithubReleases, usePipelines, useProjectUiSchema } from '../hooks/useFournos'
 import { useHearthClusters } from '../hooks/useHearth'
 import { getDisplayName } from '../stores/authStore'
-import type { UiField } from '../types'
+import type { UiField, UiOption } from '../types'
 import { filterRhaiisSingleClusters, getHearthClusterOptions, normalizeClusterName } from '../utils/cptClusterOptions'
 import { toYamlPreview } from '../utils/fournosJobPreview'
-import { normalizeRhaiisOverrides } from '../utils/rhaiisOverrides'
+import { normalizeRhaiisOverrides, RHAIIS_WORKLOAD_KEYS } from '../utils/rhaiisOverrides'
 import ClusterCombobox from './ClusterCombobox'
+import FieldControl, { isFieldVisible, rawOptionValue, visibleOptions } from './SchemaFieldControl'
+import { getProjectSubmitAdapter, setTensorParallelOverride } from './rhaiis/rhaiisSubmitAdapter'
 import YamlPreview from './YamlPreview'
 import { FournosPriorityOptions } from './FournosPriorityOptions'
 
@@ -45,6 +47,29 @@ function buildOverrides(rows: OverrideField[]): Spec {
       throw new Error(`Enter a valid structured value for ${name}, or choose Text.`)
     }
   }))
+}
+
+function readOverride(row: OverrideField | undefined): unknown {
+  if (!row || row.format === 'text') return row?.value
+  try {
+    return JSON.parse(row.value)
+  } catch {
+    return undefined
+  }
+}
+
+function choiceValue(field: UiField, value: string): unknown {
+  if (field.maps_to === 'tests.rhaiis.model_key' && value === '__custom_model__') return 'custom'
+  if (field.maps_to === 'tests.rhaiis.workload_key' && value === '__custom_workload__') return 'custom'
+  return rawOptionValue(field, value)
+}
+
+function choiceOptions(choices: UiOption[], selected: string[]): UiOption[] {
+  const available = choices.filter((option) =>
+    !['__custom_model__', '__custom_workload__'].includes(option.value) || selected.includes(option.value),
+  )
+  return [...available, ...selected.filter((value) => !available.some((option) => option.value === value))
+    .map((value) => ({ value, label: `${value} (from source job)`, overrides: {}, extra: {} }))]
 }
 
 const rhaiisOverrideLabels: Record<string, string> = {
@@ -95,12 +120,14 @@ export default function EditFournosJobForm({
     if (project === 'rhaiis') normalizeRhaiisOverrides(originalOverrides)
     return overrideFields(originalOverrides)
   })
-  const [nextOverrideId, setNextOverrideId] = useState(overrides.length)
+  const nextOverrideId = useRef(overrides.length)
   const [error, setError] = useState('')
   const submit = useEditSubmitJob(name)
   const { data: pipelines } = usePipelines()
   const { data: schema } = useProjectUiSchema(project || undefined)
+  const { data: projects } = useForgeProjects()
   const requiresHearth = project === 'rhaiis'
+  const { data: releases } = useGithubReleases(requiresHearth)
   const hearth = useHearthClusters(requiresHearth)
   const hearthOptions = getHearthClusterOptions(hearth.data?.clusters ?? [])
   const clusters = requiresHearth ? filterRhaiisSingleClusters(hearthOptions, schema?.ui_schema) : undefined
@@ -120,16 +147,92 @@ export default function EditFournosJobForm({
         (arg) => hearthOptions.some((option) => normalizeClusterName(option.name) === normalizeClusterName(arg)),
       ))
     : -1
-  const fields = schema?.ui_schema?.modes.find((mode) => mode.kind === 'form')
-    ?.sections.flatMap((section) => section.fields) ?? []
-  const usedFields = new Set<string>()
-  const argumentFields = sourceArgs.map((arg, index): UiField | undefined => {
-    if (index === clusterArgIndex) return undefined
-    const field = fields.find((candidate) => !candidate.maps_to && !usedFields.has(candidate.key)
-      && candidate.options.some((option) => option.value === arg))
-    if (field) usedFields.add(field.key)
-    return field
+  const formMode = schema?.ui_schema?.modes.find((mode) => mode.id === 'single' && mode.kind === 'form')
+    ?? schema?.ui_schema?.modes.find((mode) => mode.kind === 'form')
+  const fallbackPresets = !requiresHearth ? projects?.find((item) => item.name === project)?.presets : undefined
+  const fields: UiField[] = formMode?.sections.flatMap((section) => section.fields) ?? (fallbackPresets?.length ? [{
+    key: 'preset', label: 'Preset', type: 'select', required: false,
+    help: '', placeholder: '', restrict_if: [],
+    options: fallbackPresets.map((preset) => ({ value: preset, label: preset, overrides: {}, extra: {} })),
+  }] : [])
+  const presetFills = formMode?.quick_presets?.find((preset) => args.includes(preset.key))?.fills ?? {}
+  const adapter = getProjectSubmitAdapter(project)
+  const assignedArguments = new Set([clusterArgIndex])
+  const choices = fields.filter((field) => field.options.length > 0
+    && ['select', 'radio', 'multiselect'].includes(field.type)
+    && !field.maps_to?.includes('{')).map((field) => {
+    const mappedKey = field.maps_to === 'tests.rhaiis.workload_key' && requiresHearth
+      ? RHAIIS_WORKLOAD_KEYS : field.maps_to
+    const toOption = (raw: unknown) => field.options.find((option) =>
+      option.value === raw || choiceValue(field, option.value) === raw,
+    )?.value
+    const multiple = field.type === 'multiselect'
+    const matches = args.flatMap((arg, index) => {
+      if (assignedArguments.has(index)) return []
+      const value = toOption(arg) ?? (requiresHearth && field.key === 'model' ? toOption(arg.replace(/\/tp\d+$/i, '')) : undefined)
+      return value === undefined ? [] : [{ index, value }]
+    })
+    const bindings = multiple ? matches : matches.slice(0, 1)
+    for (const binding of bindings) assignedArguments.add(binding.index)
+    const inherited = bindings.length ? bindings.map(({ value }) => value) : presetFills[field.key]
+    const raw = readOverride(overrides.find((row) => row.key === mappedKey)) ?? inherited
+    const selected = (Array.isArray(raw) ? raw : [raw]).flatMap((value) => {
+      const option = toOption(value) ?? (typeof value === 'string' ? value : '')
+      return option ? [option] : []
+    })
+    return { field, mappedKey, bindings, selected, value: multiple ? selected : selected[0] ?? '' }
   })
+  const choiceValues = Object.fromEntries(choices.map(({ field, value }) => [field.key, value]))
+  const extraArguments = args.map((arg, index) => ({ arg, index })).filter(({ index }) => !assignedArguments.has(index))
+  const gpuOptions = chosenCluster?.gpu_short_names ?? []
+
+  function changeCluster(value: string) {
+    setCluster(value)
+    const target = clusters?.find((option) => normalizeClusterName(option.name) === normalizeClusterName(value))
+    if (target && target.name !== chosenCluster?.name && target.gpu_short_names?.length) {
+      const shortNames = target.gpu_short_names
+      setGpuType((previous) => shortNames.includes(previous) ? previous : shortNames.length === 1 ? shortNames[0] : '')
+    }
+  }
+
+  function changeChoice(choice: typeof choices[number], value: unknown) {
+    const { field, mappedKey, bindings } = choice
+    const selected = (Array.isArray(value) ? value : [value]).filter((item): item is string =>
+      typeof item === 'string' && item.length > 0,
+    )
+    if (field.required && choice.selected.length && !selected.length) return
+    if (!mappedKey || bindings.length) {
+      setArgs((items) => {
+        const next = [...items]
+        bindings.forEach(({ index }, position) => { next[index] = selected[position] ?? '' })
+        return [...next, ...selected.slice(bindings.length)]
+      })
+    }
+    if (!mappedKey) return
+    const rawValue = field.type === 'multiselect'
+      ? selected.flatMap((item) => choiceValue(field, item))
+      : selected[0] ? choiceValue(field, selected[0]) : undefined
+    const updated: Spec = { [mappedKey]: rawValue }
+    if (requiresHearth && field.key === 'model' && selected.length) {
+      const sizing = adapter?.handleFieldChange({ field, value, values: choiceValues, modelField: field, autoEngineVersion: '' })
+      const tp = sizing?.updates.tp_size
+      if (typeof tp === 'number' && value !== '__custom_model__') {
+        setTensorParallelOverride(updated, choiceValues.engine, tp)
+        setGpuCount(String(Math.max(Number(gpuCount) || 0, tp)))
+      }
+    }
+    const updates = Object.entries(updated).map(([key, rawValue]) => ({ key, rawValue, id: nextOverrideId.current++ }))
+    setOverrides((rows) => {
+      const retained = rows.filter((row) => !Object.prototype.hasOwnProperty.call(updated, row.key))
+      const replaced = updates.flatMap(({ key, rawValue, id }) => rawValue === undefined ? [] : [{
+        id: rows.find((row) => row.key === key)?.id ?? id,
+        key,
+        value: typeof rawValue === 'string' ? rawValue : JSON.stringify(rawValue),
+        format: typeof rawValue === 'string' ? 'text' as const : 'json' as const,
+      }])
+      return [...retained, ...replaced]
+    })
+  }
 
   function buildSpec(): Spec {
     const spec = { ...sourceSpec }
@@ -240,7 +343,7 @@ export default function EditFournosJobForm({
           <ClusterCombobox
             inputId={`${formId}-cluster`}
             value={cluster}
-            onChange={setCluster}
+            onChange={changeCluster}
             clusterOptions={clusters}
             clusterOptionsLoading={requiresHearth && hearth.isLoading}
             clusterOptionsUnavailable={requiresHearth && (hearth.isError || hearth.data?.available === false)}
@@ -253,7 +356,17 @@ export default function EditFournosJobForm({
             <FournosPriorityOptions value={priority} />
           </select>
         </label>
-        <label className={label}>GPU type<input className={control} value={gpuType} onChange={(event) => setGpuType(event.target.value)} /></label>
+        <label className={label}>GPU type
+          {gpuOptions.length > 0 ? (
+            <select className={control} value={gpuType} onChange={(event) => setGpuType(event.target.value)}>
+              <option value="">None</option>
+              {gpuType && !gpuOptions.includes(gpuType) && <option>{gpuType}</option>}
+              {gpuOptions.map((option) => <option key={option}>{option}</option>)}
+            </select>
+          ) : (
+            <input className={control} value={gpuType} onChange={(event) => setGpuType(event.target.value)} />
+          )}
+        </label>
         <label className={label}>GPU count<input className={control} type="number" min="0" step="1" value={gpuCount} onChange={(event) => setGpuCount(event.target.value)} /></label>
         <label className="flex items-center gap-2 text-sm text-gray-700 sm:col-span-2"><input type="checkbox" checked={exclusive} onChange={(event) => setExclusive(event.target.checked)} /> Exclusive (lock cluster for this job)</label>
       </div>
@@ -263,25 +376,54 @@ export default function EditFournosJobForm({
         <label className={label}>Commit SHA or release tag
           <input className={control} value={buildSource} onChange={(event) => setBuildSource(event.target.value)} disabled={useLatestMain} required={project === 'rhaiis' && !useLatestMain} />
         </label>
+        {requiresHearth && !!releases?.length && (
+          <label className={`${label} mt-3`}>Published Forge releases
+            <select className={control} disabled={useLatestMain}
+              value={releases.some((release) => release.tag_name === buildSource) ? buildSource : ''}
+              onChange={(event) => setBuildSource(event.target.value)}>
+              <option value="">Select a release tag</option>
+              {releases.map((release) => <option key={release.tag_name} value={release.tag_name}>
+                {release.name || release.tag_name}{release.prerelease ? ' (pre-release)' : ''}
+              </option>)}
+            </select>
+          </label>
+        )}
         <label className="mt-3 flex items-center gap-2 text-sm text-gray-700"><input type="checkbox" checked={useLatestMain} onChange={(event) => setUseLatestMain(event.target.checked)} /> Use latest main</label>
         {useLatestMain && <p className="mt-1 text-sm text-amber-700">Changes on main may cause failures and make this run harder to reproduce.</p>}
       </fieldset>
 
-      <fieldset className="my-4 rounded-lg border border-gray-200 p-3">
-        <legend className="px-1 text-sm font-semibold text-gray-900">Forge arguments</legend>
-        <div className="grid gap-3 sm:grid-cols-2">
-          {args.map((arg, index) => {
-            if (index === clusterArgIndex) return null
-            const field = argumentFields[index]
-            const listId = `${formId}-arg-${index}`
+      {choices.length > 0 && <fieldset className="my-4 rounded-lg border border-gray-200 p-3">
+        <legend className="px-1 text-sm font-semibold text-gray-900">Project options</legend>
+        <div className="grid gap-4 sm:grid-cols-2">
+          {choices.filter(({ field }) => isFieldVisible(field, choiceValues)).map((choice) => {
+            const { field, selected, value } = choice
+            const id = `${formId}-choice-${field.key}`
+            const options = choiceOptions(visibleOptions(field, choiceValues), selected)
             return (
-              <label key={index} className={label}>{field?.label || `Forge argument ${index + 1}`}
-                <input className={control} list={field ? listId : undefined} value={arg}
-                  onChange={(event) => setArgs((items) => items.map((item, i) => i === index ? event.target.value : item))} />
-                {field && <datalist id={listId}>{field.options.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</datalist>}
-              </label>
+              <div key={field.key}>
+                {field.type === 'select'
+                  ? <label htmlFor={id} className={label}>{field.label || field.key}</label>
+                  : <span id={id} className={label}>{field.label || field.key}</span>}
+                <FieldControl field={field} value={value}
+                  options={adapter?.orderFieldOptions?.(field, options) ?? options}
+                  inputId={id} labelledBy={field.type !== 'select' ? id : undefined}
+                  onChange={(next) => changeChoice(choice, next)} />
+                {field.help && <p className="mt-1 text-xs text-gray-500">{field.help}</p>}
+              </div>
             )
           })}
+        </div>
+      </fieldset>}
+
+      <fieldset className="my-4 rounded-lg border border-gray-200 p-3">
+        <legend className="px-1 text-sm font-semibold text-gray-900">{choices.length ? 'Additional Forge arguments' : 'Forge arguments'}</legend>
+        <div className="grid gap-3 sm:grid-cols-2">
+          {extraArguments.map(({ arg, index }) => (
+            <label key={index} className={label}>{`Forge argument ${index + 1}`}
+              <input className={control} value={arg}
+                onChange={(event) => setArgs((items) => items.map((item, i) => i === index ? event.target.value : item))} />
+            </label>
+          ))}
         </div>
         <button type="button" className="btn-secondary mt-2" onClick={() => setArgs((items) => [...items, ''])}>Add argument</button>
       </fieldset>
@@ -310,8 +452,8 @@ export default function EditFournosJobForm({
           </div>
         ))}
         <button type="button" className="btn-secondary" onClick={() => {
-          setOverrides((rows) => [...rows, { id: nextOverrideId, key: '', value: '', format: 'text' }])
-          setNextOverrideId((id) => id + 1)
+          const id = nextOverrideId.current++
+          setOverrides((rows) => [...rows, { id, key: '', value: '', format: 'text' }])
         }}>Add override</button>
       </fieldset>
 
